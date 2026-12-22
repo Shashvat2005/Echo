@@ -23,6 +23,11 @@ Future<void> workspace(WidgetTester t, Engine engine) async {
 }
 
 void main() {
+  test('quality advice separates detail from resolution and handles ties', () {
+    expect(photoAdvice(1, -1), contains('softer'));
+    expect(photoAdvice(0, 1), contains('stronger'));
+    expect(photoAdvice(0, 0), contains('check both'));
+  });
   testWidgets(
     'arrow keys inspect the next path and Space selects only that row',
     (t) async {
@@ -43,6 +48,16 @@ void main() {
       expect(t.widget<Checkbox>(find.byType(Checkbox).at(0)).value, false);
       await t.tap(find.text('Review…'));
       await t.pumpAndSettle();
+      final paths = t.widgetList<SelectableText>(
+        find.descendant(
+          of: find.byType(AlertDialog),
+          matching: find.byType(SelectableText),
+        ),
+      );
+      expect(paths.map((p) => p.data), [
+        '/Example/Archive/Ferry notes.txt',
+        '/Example/Travel/Ferry notes.txt',
+      ]);
       expect(
         find.descendant(of: find.byType(AlertDialog), matching: find.text(bin)),
         findsOneWidget,

@@ -201,6 +201,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
     let mut used = BTreeSet::new();
     for (e, h) in a {
         check()?;
+        require_single_stream(&e)?;
         if let Some(other) = matches.get(&h).and_then(|m| m.first()) {
             if e.identity != other.identity {
                 equal(&e, other, Some(&h))?;
@@ -255,6 +256,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
     rows.publish(json!({"token":token}))
 }
 fn copy(root: &Path, item: &CopyItem) -> Result<()> {
+    require_single_stream(&item.source)?;
     let mut src = checked(&item.source.path, &item.source.stamp)?;
     let parent = item.to.parent().unwrap();
     let mut dir = root.to_owned();

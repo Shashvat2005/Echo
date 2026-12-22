@@ -6,6 +6,7 @@ import UserNotifications
 class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
   private var previewURL: NSURL?
   private var channel: FlutterMethodChannel?
+  private let folderGrants = FolderGrants()
 
   override func awakeFromNib() {
     let controller = FlutterViewController()
@@ -17,6 +18,11 @@ class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
     RegisterGeneratedPlugins(registry: controller)
     channel = FlutterMethodChannel(name: "echo/files", binaryMessenger: controller.engine.binaryMessenger)
     channel?.setMethodCallHandler { [weak self] call, result in
+      if ["rememberFolders", "accessFolders", "releaseFolders"].contains(call.method),
+         let grants = self?.folderGrants {
+        grants.handle(call, result: result)
+        return
+      }
       guard let self, let path = call.arguments as? String else {
         result(FlutterError(code: "invalid", message: "File unavailable", details: nil))
         return
@@ -67,4 +73,76 @@ class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
   func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
     return previewURL
   }
+}
+
+// Profile bookmarks are opt-in, read-only and resolved only when using that
+// profile. A moved folder must be selected again, never followed silently.
+private final class FolderGrants {
+  private let queue = DispatchQueue(label: "dev.echoapp.echo.profile-access")
+  private var active: [String: [URL]] = [:]
+
+  func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    queue.async {
+      do {
+        let reply: Any?
+        switch call.method {
+        case "rememberFolders":
+          guard let roots = call.arguments as? [String], !roots.isEmpty else {
+            throw CocoaError(.fileReadInvalidFileName)
+          }
+          var saved: [String: String] = [:]
+          for root in roots {
+            let url = URL(fileURLWithPath: root, isDirectory: true)
+            let data = try url.bookmarkData(options: [.withSecurityScope, .securityScopeAllowOnlyReadAccess],
+                                            includingResourceValuesForKeys: nil, relativeTo: nil)
+            saved[root] = data.base64EncodedString()
+          }
+          reply = saved
+        case "accessFolders":
+          guard let args = call.arguments as? [String: Any], let name = args["name"] as? String,
+                let roots = args["roots"] as? [String], let saved = args["saved"] as? [String: String],
+                !roots.isEmpty, Set(roots) == Set(saved.keys) else {
+            throw CocoaError(.fileReadInvalidFileName)
+          }
+          var opened: [URL] = []
+          do {
+            for root in roots {
+              guard let encoded = saved[root], let data = Data(base64Encoded: encoded) else {
+                throw CocoaError(.fileReadCorruptFile)
+              }
+              var stale = false
+              let url = try URL(resolvingBookmarkData: data, options: [.withSecurityScope, .withoutUI, .withoutMounting],
+                                relativeTo: nil, bookmarkDataIsStale: &stale)
+              guard !stale, url.isFileURL,
+                    url.standardizedFileURL.path == URL(fileURLWithPath: root).standardizedFileURL.path,
+                    url.startAccessingSecurityScopedResource() else {
+                throw CocoaError(.fileReadNoPermission)
+              }
+              opened.append(url)
+              guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+                throw CocoaError(.fileReadNoSuchFile)
+              }
+            }
+          } catch {
+            opened.forEach { $0.stopAccessingSecurityScopedResource() }
+            throw error
+          }
+          self.active.updateValue(opened, forKey: name)?.forEach { $0.stopAccessingSecurityScopedResource() }
+          reply = nil
+        default:
+          if let name = call.arguments as? String {
+            self.active.removeValue(forKey: name)?.forEach { $0.stopAccessingSecurityScopedResource() }
+          }
+          reply = nil
+        }
+        DispatchQueue.main.async { result(reply) }
+      } catch {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "folder_access", message: "Reconnect the drive and choose the folders again.", details: nil))
+        }
+      }
+    }
+  }
+
+  deinit { active.values.joined().forEach { $0.stopAccessingSecurityScopedResource() } }
 }

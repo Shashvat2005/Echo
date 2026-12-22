@@ -1162,20 +1162,21 @@ class FilePreview extends StatefulWidget {
     required this.file,
     this.controller,
     this.height = 177,
+    this.source,
   });
   final Engine engine;
   final Data file;
   final TransformationController? controller;
   final double height;
+  final Future<Data>? source;
   @override
   State<FilePreview> createState() => _FilePreviewState();
 }
 
 class _FilePreviewState extends State<FilePreview> {
-  late final Future<Data> preview = widget.engine.call({
-    'cmd': 'preview',
-    'id': widget.file['id'],
-  });
+  late final Future<Data> preview =
+      widget.source ??
+      widget.engine.call({'cmd': 'preview', 'id': widget.file['id']});
   @override
   Widget build(BuildContext context) => FutureBuilder<Data>(
     future: preview,
@@ -1253,6 +1254,19 @@ class _FilePreviewState extends State<FilePreview> {
   );
 }
 
+String photoAdvice(int resolution, int contrast) {
+  if (resolution * contrast < 0) {
+    return resolution > 0
+        ? 'More pixels · softer edges'
+        : 'Fewer pixels · stronger edges';
+  }
+  if (resolution > 0) return 'Inspect first · higher resolution';
+  if (resolution < 0) return 'Lower resolution';
+  if (contrast > 0) return 'Inspect first · stronger edges';
+  if (contrast < 0) return 'Softer edges';
+  return 'Comparable detail · check both';
+}
+
 class PhotoPair extends StatefulWidget {
   const PhotoPair({super.key, required this.pair, required this.engine});
   final Data pair;
@@ -1268,14 +1282,41 @@ class _PhotoPairState extends State<PhotoPair> {
     zoom.value = Matrix4.diagonal3Values(next, next, 1);
   }
 
-  int pixels(Data file) => file['width'] * file['height'];
-  String recommendation(Data f) {
-    final Data other =
-        widget.pair[f['id'] == widget.pair['a']['id'] ? 'b' : 'a'];
-    if (pixels(f) > pixels(other)) return 'Inspect first · higher resolution';
-    if (pixels(f) < pixels(other)) return 'Lower resolution';
-    return 'Equal resolution';
-  }
+  late final previews = <int, Future<Data>>{
+    for (final f in [widget.pair['a'], widget.pair['b']])
+      f['id']: widget.engine.call({'cmd': 'preview', 'id': f['id']}),
+  };
+  late final metrics = Future.wait(previews.values);
+  Widget recommendation(Data f) => FutureBuilder<List<Data>>(
+    future: metrics,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return const Text('Check the files before comparing quality.');
+      }
+      if (!snapshot.hasData) return const Text('Comparing detail…');
+      final first = f['id'] == widget.pair['a']['id'];
+      final other = widget.pair[first ? 'b' : 'a'] as Data;
+      final files = snapshot.data!;
+      final num? here = files[first ? 0 : 1]['edges'],
+          there = files[first ? 1 : 0]['edges'];
+      final pixels = (f['width'] * f['height'] as int).compareTo(
+        other['width'] * other['height'] as int,
+      );
+      final contrast = here == null || there == null
+          ? 0
+          : here > there * 1.15 + 1
+          ? 1
+          : there > here * 1.15 + 1
+          ? -1
+          : 0;
+      final label = photoAdvice(pixels, contrast);
+      return Tooltip(
+        message:
+            'Compare at the same zoom. Sharpening and noise can also increase edge contrast. Echo cannot identify the original from pixels alone.',
+        child: Text(label, style: Theme.of(context).textTheme.labelLarge),
+      );
+    },
+  );
 
   @override
   void dispose() {
@@ -1331,6 +1372,7 @@ class _PhotoPairState extends State<PhotoPair> {
                         engine: widget.engine,
                         file: f,
                         controller: zoom,
+                        source: previews[f['id']],
                         height: (MediaQuery.sizeOf(context).height * .43).clamp(
                           210,
                           540,
@@ -1339,10 +1381,7 @@ class _PhotoPairState extends State<PhotoPair> {
                       Text(
                         "${f['width']} × ${f['height']}  ·  ${space(f['size'])}",
                       ),
-                      Text(
-                        recommendation(f),
-                        style: Theme.of(context).textTheme.labelLarge,
-                      ),
+                      recommendation(f),
                       SelectableText(
                         f['path'],
                         style: Theme.of(context).textTheme.bodySmall,

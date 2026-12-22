@@ -84,10 +84,13 @@ class Fixture extends Engine {
       'plan' => {
         'token': 1,
         'rows': [
-          {
-            'path': '/Example/Travel/Ferry notes.txt',
-            'other': '/Example/Archive/Ferry notes.txt',
-          },
+          for (final id in command['selected'] as List<int>)
+            {
+              'path':
+                  '/Example/${id.isEven ? 'Travel' : 'Archive'}/Ferry notes.txt',
+              'other':
+                  '/Example/${id.isEven ? 'Archive' : 'Travel'}/Ferry notes.txt',
+            },
         ],
       },
       _ => throw StateError(cmd),

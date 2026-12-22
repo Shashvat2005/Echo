@@ -373,3 +373,91 @@ pub fn volume(path: &str) -> Result<Value> {
     };
     Ok(json!({"volume":id.to_string()}))
 }
+
+/// BLAKE3 and equal() cover the main byte stream. Refuse destructive use of
+/// that evidence if the platform exposes another stream we did not compare.
+pub fn require_single_stream(entry: &Entry) -> Result<()> {
+    let file = checked(&entry.path, &entry.stamp)?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        // A null destination requests only the resource fork's length.
+        let len = unsafe {
+            libc::fgetxattr(
+                file.as_raw_fd(),
+                c"com.apple.ResourceFork".as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+            )
+        };
+        if len < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() != Some(libc::ENOATTR) {
+                return Err(e.into());
+            }
+        }
+        ensure!(
+            len <= 0,
+            "This file contains a resource fork. Keep it for manual review."
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::{
+            Foundation::{ERROR_HANDLE_EOF, INVALID_HANDLE_VALUE},
+            Storage::FileSystem::*,
+        };
+        struct Search(windows_sys::Win32::Foundation::HANDLE);
+        impl Drop for Search {
+            fn drop(&mut self) {
+                unsafe {
+                    FindClose(self.0);
+                }
+            }
+        }
+        let path: Vec<u16> = Path::new(&entry.path)
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut data = WIN32_FIND_STREAM_DATA::default();
+        let handle = unsafe {
+            FindFirstStreamW(
+                path.as_ptr(),
+                FindStreamInfoStandard,
+                (&raw mut data).cast(),
+                0,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let handle = Search(handle);
+        loop {
+            let end = data
+                .cStreamName
+                .iter()
+                .position(|&v| v == 0)
+                .unwrap_or(data.cStreamName.len());
+            ensure!(
+                data.cStreamName[..end]
+                    .iter()
+                    .copied()
+                    .eq("::$DATA".encode_utf16()),
+                "This file has an alternate data stream. Keep it for manual review."
+            );
+            if unsafe { FindNextStreamW(handle.0, (&raw mut data).cast()) } == 0 {
+                let e = std::io::Error::last_os_error();
+                if e.raw_os_error() != Some(ERROR_HANDLE_EOF as i32) {
+                    return Err(e.into());
+                }
+                break;
+            }
+        }
+    }
+    drop(file);
+    Ok(())
+}

@@ -573,3 +573,153 @@ fn volume_and_unavailable_locations() -> Result<()> {
     assert_eq!(empty["groups"], 0);
     Ok(())
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_generated_files_and_offline_attributes() -> Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_OFFLINE, SetFileAttributesW,
+    };
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let root = t.path().join("fixture");
+    fs::create_dir(&root)?;
+    let a = root.join("original.txt");
+    fs::write(&a, "fixture")?;
+    fs::hard_link(&a, root.join("alias.txt"))?;
+    let mut deep = fs::canonicalize(&root)?;
+    for _ in 0..14 {
+        deep.push("long-directory-name");
+    }
+    fs::create_dir_all(&deep)?;
+    fs::write(deep.join("copy.txt"), "fixture")?;
+    let offline = root.join("offline.txt");
+    fs::write(&offline, "fixture")?;
+    let wide: Vec<u16> = offline.as_os_str().encode_wide().chain(Some(0)).collect();
+    ensure!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_OFFLINE) } != 0,
+        "Cannot mark generated fixture offline"
+    );
+    let scan = request(json!({"cmd":"scan","db":db,"options":{"roots":[root]}}));
+    ensure!(
+        unsafe { SetFileAttributesW(wide.as_ptr(), FILE_ATTRIBUTE_NORMAL) } != 0,
+        "Cannot reset generated fixture"
+    );
+    let out = scan?;
+    assert_eq!(out["stats"]["files"], 2);
+    assert_eq!(out["stats"]["skipped"], 1);
+    let g = groups(db, 1);
+    let linked = g[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["links"] == 2)
+        .unwrap();
+    assert!(request(json!({"cmd":"plan","db":db,"id":1,"selected":[linked["id"]]})).is_err());
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn extra_file_stream_is_never_a_recycle_target() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempdir()?;
+    let db = temp.path().join("streams.db");
+    let db = db.to_str().unwrap();
+    let root = temp.path().join("generated");
+    let dest = temp.path().join("empty");
+    fs::create_dir(&root)?;
+    fs::create_dir(&dest)?;
+    let extra = root.join("extra.txt");
+    fs::write(&extra, "same bytes")?;
+    fs::write(root.join("ordinary.txt"), "same bytes")?;
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        let file = fs::OpenOptions::new().write(true).open(&extra)?;
+        let data = b"unique resource";
+        let result = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                c"com.apple.ResourceFork".as_ptr(),
+                data.as_ptr().cast(),
+                data.len(),
+                0,
+                0,
+            )
+        };
+        if result != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    #[cfg(windows)]
+    fs::write(root.join("extra.txt:echo_generated"), "unique stream")?;
+    let result = scan(db, json!([root]));
+    assert_eq!(result["groups"], 1);
+    let g = groups(db, 1);
+    let target = g[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"].as_str().unwrap().ends_with("extra.txt"))
+        .unwrap();
+    let error = request(json!({"cmd":"plan","db":db,"id":1,"selected":[target["id"]]}))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("resource fork") || error.contains("alternate data stream"),
+        "{error}"
+    );
+    assert!(request(json!({"cmd":"mergePlan","db":db,"left":root,"right":dest})).is_err());
+    assert!(dest.read_dir()?.next().is_none());
+    assert_eq!(fs::read_to_string(extra)?, "same bytes");
+    Ok(())
+}
+
+#[test]
+fn resized_recompressed_images_stay_advisory() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempdir()?;
+    let db = temp.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let root = temp.path().join("images");
+    fs::create_dir(&root)?;
+    let source = image::RgbImage::from_fn(900, 600, |x, y| {
+        let a = if (x / 100 + y / 150) % 2 == 0 {
+            24
+        } else {
+            195
+        };
+        image::Rgb([a, (x * 255 / 900) as u8, (y * 255 / 600) as u8])
+    });
+    source.save(root.join("original.png"))?;
+    image::imageops::resize(&source, 450, 300, image::imageops::FilterType::Triangle)
+        .save(root.join("smaller.jpg"))?;
+    let mut negative = source;
+    image::imageops::invert(&mut negative);
+    negative.save(root.join("negative.png"))?;
+    let scan = send(
+        db,
+        json!({"cmd":"scan","options":{"roots":[root],"images":true,"threshold":6}}),
+    );
+    assert_eq!(scan["groups"], 0);
+    let pairs = send(db, json!({"cmd":"similar","id":1}));
+    assert_eq!(pairs["rows"].as_array().unwrap().len(), 1);
+    let pair = &pairs["rows"][0];
+    for key in ["a", "b"] {
+        let id = &pair[key]["id"];
+        assert!(
+            !pair[key]["path"]
+                .as_str()
+                .unwrap()
+                .ends_with("negative.png")
+        );
+        let preview = send(db, json!({"cmd":"preview","id":id}));
+        assert!(preview["edges"].as_f64().unwrap() > 0.0);
+        assert!(request(json!({"cmd":"plan","db":db,"id":1,"selected":[id]})).is_err());
+    }
+    Ok(())
+}

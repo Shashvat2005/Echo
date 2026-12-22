@@ -102,6 +102,7 @@ pub fn plan(db: &Connection, id: i64, q: &Value) -> Result<Value> {
             })?;
         allow_write(db, Path::new(&path))?;
         let e = live(&path, &stamp)?;
+        require_single_stream(&e)?;
         ensure!(e.links == 1, "Hard-linked files cannot be removed");
         groups.entry(group).or_default().push((e, hash));
     }
@@ -186,6 +187,7 @@ pub fn confirm(db: &Connection, q: &Value, recycle: impl Fn(&str) -> Result<()>)
             // Pin both objects across verification and handoff to the OS.
             let _keeper = checked(&a.keeper.path, &a.keeper.stamp)?;
             let _target = checked(path, &a.target.stamp)?;
+            require_single_stream(&a.target)?;
             equal(&a.target, &a.keeper, Some(&a.hash))?;
             recycle(path)
         })? {

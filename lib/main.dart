@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
@@ -196,6 +197,25 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     }
   }
 
+  Future<void> accessProfile(Data item) async {
+    final Data config = item['options'];
+    if (!Platform.isMacOS || config['bookmarks'] == null) return;
+    await desktop.invokeMethod<void>('accessFolders', {
+      'name': item['name'],
+      'roots': config['roots'],
+      'saved': config['bookmarks'],
+    });
+  }
+
+  Future<void> useProfile(Data item) async {
+    try {
+      await accessProfile(item);
+      if (mounted) load(item['options']);
+    } catch (_) {
+      notify('Reconnect the drive or choose the folders again in New scan.');
+    }
+  }
+
   Future<void> runScheduled() async {
     if (!mounted || busy != null || ModalRoute.of(context)?.isCurrent != true) {
       return;
@@ -205,6 +225,17 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       return;
     }
     try {
+      final name = library['preferences']['schedule']['profile'];
+      final profile = (library['profiles'] as List)
+          .cast<Data>()
+          .where((p) => p['name'] == name)
+          .firstOrNull;
+      if (profile != null) await accessProfile(profile);
+      if (!mounted ||
+          busy != null ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
       final value = await run({'cmd': 'scheduled'});
       if (value['state'] == 'Complete') {
         await completed(value);
@@ -268,24 +299,46 @@ class _WorkspaceState extends ConsumerState<Workspace> {
 
   void load(Data config) {
     setState(() {
-      options = {...defaultOptions, ...config};
+      options = {...defaultOptions, ...config}..remove('bookmarks');
       generation++;
       page = 'New scan';
     });
   }
 
   Future<void> save() async {
+    var remember = false;
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) {
         String value = '';
         return AlertDialog(
           title: const Text('Save scan profile'),
-          content: TextField(
-            autofocus: true,
-            decoration: const InputDecoration(hintText: 'Profile name'),
-            onChanged: (s) => value = s,
-            onSubmitted: (s) => Navigator.pop(ctx, s),
+          content: SizedBox(
+            width: 410,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  autofocus: true,
+                  decoration: const InputDecoration(hintText: 'Profile name'),
+                  onChanged: (s) => value = s,
+                  onSubmitted: (s) => Navigator.pop(ctx, s),
+                ),
+                if (Platform.isMacOS && (options['roots'] as List).isNotEmpty)
+                  StatefulBuilder(
+                    builder: (context, update) => CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: remember,
+                      onChanged: (v) => update(() => remember = v ?? false),
+                      title: const Text('Remember read access on this Mac'),
+                      subtitle: const Text(
+                        'Allow future scans of these folders. File changes may require choosing them again.',
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -308,10 +361,22 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       return;
     }
     try {
+      final saved = remember
+          ? await desktop.invokeMapMethod<String, String>(
+              'rememberFolders',
+              options['roots'],
+            )
+          : null;
+      if (remember &&
+          (saved == null ||
+              saved.length != (options['roots'] as List).length)) {
+        throw StateError('Select the scan folders again before saving.');
+      }
+      if (!mounted) return;
       final value = await engine.call({
         'cmd': 'profile',
         'name': name,
-        'options': options,
+        'options': {...options, 'bookmarks': ?saved},
       });
       if (mounted) setState(() => library = value);
       notify('Saved to Profiles');
@@ -628,7 +693,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             shape: const Border(bottom: BorderSide.none),
             title: Text(item['name']),
             subtitle: Text((item['options']['roots'] as List).join('  ·  ')),
-            onTap: () => load(item['options']),
+            onTap: () => useProfile(item),
             trailing: IconButton(
               tooltip: 'Remove profile',
               icon: const Icon(Icons.close),
@@ -662,6 +727,13 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     'name': item['name'],
                   });
                   if (mounted) setState(() => library = value);
+                  if (Platform.isMacOS &&
+                      item['options']['bookmarks'] != null) {
+                    await desktop.invokeMethod<void>(
+                      'releaseFolders',
+                      item['name'],
+                    );
+                  }
                 } catch (e) {
                   notify('$e');
                 }

@@ -221,6 +221,24 @@ fn metadata(input: std::fs::File) -> Vec<String> {
     })
     .collect()
 }
+// Normalize both images to the same dimensions. Laplacian RMS is an
+// edge-contrast hint only. Noise and sharpening can raise the value too.
+fn edge_contrast(image: &DynamicImage) -> f64 {
+    let sample = image
+        .resize_exact(160, 160, FilterType::Triangle)
+        .to_luma8();
+    let luma = |x, y| i32::from(sample[(x, y)][0]);
+    let mut sum = 0i64;
+    for y in 1..159u32 {
+        for x in 1..159u32 {
+            let lap =
+                4 * luma(x, y) - luma(x - 1, y) - luma(x + 1, y) - luma(x, y - 1) - luma(x, y + 1);
+            sum += i64::from(lap * lap);
+        }
+    }
+    (sum as f64 / (158.0 * 158.0)).sqrt()
+}
+
 pub fn preview(db: &Connection, id: i64) -> Result<Value> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::{Cursor, Read};
@@ -236,15 +254,16 @@ pub fn preview(db: &Connection, id: i64) -> Result<Value> {
     if category == "Images" {
         let (img, w, h) = decode(&path, &stamp)?;
         let mut cursor = Cursor::new(Vec::new());
-        img.thumbnail(1024, 1024)
-            .write_to(&mut cursor, image::ImageFormat::Png)?;
+        let thumbnail = img.thumbnail(1024, 1024);
+        let edges = edge_contrast(&thumbnail);
+        thumbnail.write_to(&mut cursor, image::ImageFormat::Png)?;
         let details = metadata(file);
         ensure!(
             files::inspect(&path)?.stamp == stamp,
             "Image changed during preview"
         );
         return Ok(
-            json!({"image":STANDARD.encode(cursor.into_inner()),"width":w,"height":h,"exif":details}),
+            json!({"image":STANDARD.encode(cursor.into_inner()),"width":w,"height":h,"exif":details,"edges":edges}),
         );
     }
     let mut bytes = vec![];

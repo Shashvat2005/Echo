@@ -11,8 +11,9 @@ class Fixture extends Engine {
   Fixture() : super('synthetic');
   @override
   Future<Data> call(Data command) async {
-    if (command['cmd'] == 'preview')
+    if (command['cmd'] == 'preview') {
       return {'text': 'Generated review fixture'};
+    }
     if (command['cmd'] != 'groups') throw StateError('Read-only fixture');
     return {
       'groups': [
@@ -72,8 +73,9 @@ Future<void> main() async {
   ScrollController? list;
   void visit(Element e) {
     final widget = e.widget;
-    if (widget is ListView && widget.controller != null)
+    if (widget is ListView && widget.controller != null) {
       list = widget.controller;
+    }
     e.visitChildren(visit);
   }
 
