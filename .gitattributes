@@ -7,3 +7,12 @@
 *.icns binary
 *.ttf binary
 *.woff2 binary
+/macos/** export-ignore
+/tool/darwin/** export-ignore
+/tool/dmg.sh export-ignore
+/tool/verify_macos.sh export-ignore
+/tool/check_macos.py export-ignore
+/tool/DeveloperID.xcconfig.example export-ignore
+/tool/icons.swift export-ignore
+/tool/bookmark_probe.dart export-ignore
+/tool/vault_volume.py export-ignore

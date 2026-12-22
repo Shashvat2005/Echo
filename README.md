@@ -1,94 +1,45 @@
-<p align="center"><img src="assets/mark.png" width="92" alt="Echo logo"></p>
+# Echo for Windows
 
-# Echo
+Echo finds duplicate files, compares folders, and archives development projects locally. The Windows implementation targets Windows 10 and 11 x64, but has not yet been linked or run on Windows. Treat it as development source pending native verification.
 
-Find duplicate files, compare folders across drives and archive development projects. Echo works locally and shows which files will stay before you approve a change.
+[Source and documentation](https://github.com/Shashvat2005/Echo/tree/main) · [macOS](https://github.com/Shashvat2005/Echo/tree/macos) · [Project Vault guide](https://github.com/Shashvat2005/Echo/blob/main/PROJECT_VAULT.md)
 
-[![Desktop CI](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml)
-![Build](https://img.shields.io/badge/0.4.0%2B7-development-12675B)
-![macOS](https://img.shields.io/badge/macOS-13%2B%20universal-25464C)
-![Windows](https://img.shields.io/badge/Windows-x64%20target-25464C)
+![Echo review screen rendered with synthetic data on macOS](https://raw.githubusercontent.com/Shashvat2005/Echo/main/docs/screens/after/light/review.png)
 
 <!-- downloads:start -->
-## Downloads
+## Download
 
-| Platform | Development build | Installation |
-| --- | --- | --- |
-| [macOS](https://github.com/Shashvat2005/Echo/tree/macos) | Universal DMG pending publication | [Apple silicon and Intel](docs/RELEASE.md) |
-| [Windows](https://github.com/Shashvat2005/Echo/tree/windows) | x64 installer pending native verification | [Windows 10 and 11 target](docs/WINDOWS.md) |
+The Echo 0.4.0+7 Windows installer is pending. The intended installer name is `Echo-0.4.0+7-Windows-x64-Setup.exe`. Windows SmartScreen may warn about an unsigned or unfamiliar installer. Signing and native installation checks remain pending.
 <!-- downloads:end -->
 
-> **Development preview.** Evaluate with generated folders or disposable copies. Keep independent backups. Avoid using this build for personal file cleanup.
+## Installation
 
-![Review exact duplicate locations and choose a surviving copy](docs/screens/after/light/review.png)
+Once available, compare the installer hash with the release checksum. Run Setup, choose a per-user directory and optionally add a desktop shortcut. Use Windows Installed apps to uninstall. Confirm the source before trusting an unsigned package. Keep SmartScreen enabled.
 
-## Compare files and folders
+## Access and recovery
 
-- **Exact duplicates** – Review matching content even when filenames differ. Compare size, location and modification time. Apply retention rules, protect locations and inspect the proposed changes.
-- **Folders** – Look for shared content across locations. Switch from quick suggestions to paged direct or recursive results. Preview conflicts before copying unique files.
-- **Photos and media** – Inspect paired images with linked zoom, tonal extremes and limited EXIF details. Video and audio hints require local FFmpeg tools. Similarity never authorizes cleanup.
-- **Recovery** – History records attempts and interruptions. Eligible completed operations can restore file contents from a verified surviving copy without replacing an existing file.
+Folder access depends on Windows permissions and the availability of each drive. Reconnect removable drives and review a fresh preview if a location changes. Native Windows behavior, including removable and network volumes, remains to be tested.
 
-## Project Vault
+Eligible duplicate cleanup is designed to use the Recycle Bin after review and confirmation. The Windows adapter and its recovery behavior have not yet passed native runtime checks. History supports verified-copy recovery for eligible recent operations. The Recycle Bin is needed for original metadata and older operations. Check source and destination before retrying an interrupted operation.
 
-Start with **Savings** to see which projects have the most confidently identified generated files. Expand a workspace to review nested projects without counting them twice. Inspect the exact exclusions and sensitive files before creating a ZIP.
+Project Vault inventories development projects and creates verified ZIP archives while keeping originals by default. Review exclusions and retain an independent backup. ZIPs are unencrypted and do not preserve all filesystem metadata. Original-project recycling is withheld when metadata cannot be established. Windows Vault behavior still needs native testing. [See the Vault screenshots](https://github.com/Shashvat2005/Echo/tree/main/docs/screens/vault).
 
-![Project Vault inventory ordered by estimated savings](docs/screens/vault/dark-projects.png)
+## Build and verify
 
-**Archive project** keeps the source. Each ZIP contains a machine-readable manifest and a restoration guide. Echo checks retained bytes, reopens the archive and checks the source again. The library can verify, import and extract ZIPs into new folders. Dependency commands are suggestions and never execute automatically.
+Install Flutter 3.44.6, Rust 1.100.1 with the MSVC target, Visual Studio with Desktop development with C++, and Inno Setup 6. From PowerShell at the repository root, run the following commands.
 
-**Clean project** requires approval for eligible artifacts. **Archive and free space** requires another confirmation after verification. Incomplete metadata or linked history can prevent this step. Many installed dependencies are intentionally retained.
-
-Detection includes Flutter, Dart, Node.js, React, Next.js, Vue, Angular, Python, Java, Kotlin, Spring Boot, Maven, Gradle, Android, Rust, Go, Swift, C/C++, .NET, PHP, Ruby and Unity. Detection, exclusion and rebuild coverage differ. See the [ecosystem matrix](PROJECT_VAULT.md), [Vault gallery](docs/screens/vault/README.md) and [desktop captures](docs/screens/README.md).
-
-## Architecture
-
-```mermaid
-flowchart TD
-    UI[Flutter desktop · Riverpod] -->|Dart FFI and isolates| Core[Rust engine]
-    UI -->|Platform channels| Shell[Finder and Explorer]
-    Core --> Scan[Rayon scans · BLAKE3 · media review]
-    Core --> Vault[ZIP64 · manifest · restore]
-    Core --> Store[(SQLite index and journal)]
-    Core -->|Confirmed plan and fresh checks| Bin[Native Trash or Recycle Bin]
-```
-
-The Dart build hook bundles the Rust library. The [architecture notes](ARCHITECTURE.md) describe caching, platform boundaries and operation locking.
-
-## Build and test
-
-Install Flutter 3.44.6 and Rust 1.100.1 with rustfmt and Clippy. Use Xcode on macOS or Visual Studio 2022 with Desktop development with C++ on Windows. Follow [the build guide](BUILDING.md) for platform setup and test directories.
-
-```sh
+```powershell
 flutter pub get --enforce-lockfile
-cargo fmt --manifest-path native/Cargo.toml --check
-cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path native/Cargo.toml
-flutter analyze --no-pub
-flutter test --no-pub
+flutter build windows --release --no-pub
+pwsh -File tool/WindowsBuild.ps1
 ```
 
-Run `flutter run -d macos` or `flutter run -d windows`. Package a universal app with `tool/dmg.sh`. For Windows run `flutter build windows --release` followed by `pwsh -File tool/WindowsBuild.ps1`.
+`tool/WindowsSmoke.ps1` is for the GitHub Actions environment. See [building](https://github.com/Shashvat2005/Echo/blob/main/BUILDING.md) and the [Windows testing guide](https://github.com/Shashvat2005/Echo/blob/main/docs/WINDOWS.md) for native checks and limitations. Rust cross-type-checking on macOS does not establish Windows runtime readiness.
 
-## Measurements
+## Tests
 
-Single generated-data runs on an Apple M2 Pro with 16 GB of memory and local APFS. Results depend on the filesystem, caches and file mix.
+Use generated fixtures. Run `cargo test --locked --manifest-path native/Cargo.toml`, `flutter analyze --no-pub` and `flutter test --no-pub`. Leave the live recycling test disabled.
 
-| Workload | Observed result |
-| --- | --- |
-| 10,000-file duplicate scan | 428 ms initial, 185 ms warm |
-| 3,003-file project | 50,564,134 bytes → 16,367,119-byte verified ZIP |
-| Write, verify and recheck | 612.2 ms |
-| Verify and restore | 565.4 ms |
+## Troubleshooting
 
-The ZIP was **67.63% smaller** through exclusions and compression. The original remained, so no physical space was reclaimed. [Methodology and additional results](BENCHMARKS.md)
-
-## Privacy and limitations
-
-The SQLite database can contain paths, hashes and optional access bookmarks. Both the database and project ZIPs are unencrypted. An archive can include secrets. Keep exports private and review restored source before running it.
-
-Exact cleanup requires a confirmed plan, an independent survivor, fresh identity and byte checks, a journal and a native bin. There is no permanent-delete fallback. Another program can still change a path after the final check. OS bin retention and filesystem metadata vary. See [safety and coverage](FEATURE_MATRIX.md) and [security reporting](SECURITY.md).
-
-## Roadmap and contributions
-
-Next priorities are interactive recovery tests on both desktops, removable-drive reconnects, better metadata preservation and distribution signing. [Contribute on main](CONTRIBUTING.md) with a reproducible generated fixture and the relevant platform checks. [Change history](CHANGELOG.md) · [Release process](docs/releasing.md)
+If a folder is inaccessible, check its permissions and drive availability. If a build fails, check the Visual Studio C++ workload, MSVC Rust target, Flutter installation and Inno Setup. Record native test failures with OS and filesystem details. Do not infer successful recycling or installer behavior from a successful build alone.
