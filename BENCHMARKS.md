@@ -63,3 +63,17 @@ At one million, the initial pass read 4,096,000,000 bytes at about 35.7 MB/s dur
 
 ### Desktop scrolling
 Run `flutter run --profile -d macos --no-pub -t tool/frame_probe.dart`. This separate entry point renders the real Review widget with an injected read-only set of 30 groups × 100 synthetic entries. A programmed scroll reached 24,000 logical pixels. The profile run reported 45 FrameTiming samples. Median build and raster were 0.277 and 1.276 ms. The 95th percentiles were 1.307 and 2.941 ms. macOS failed to foreground the window, so the sample is sparse. This does not establish sustained refresh rate, perceived smoothness or simultaneous scanner throughput.
+
+## 0.3.0 packaged media and folders
+
+The following single runs used the mounted final ARM64 library on the same Mac. Run `ECHO_BENCH=1 tool/verify_macos.sh`. The image fixtures use 24 simple generated PNG patterns at 1200×800 and 600×400. Scanning all 48 with image similarity took 52 ms initially and 3 ms on repeat. The first preview including edge measurement took 5.7 ms and 5.3 ms. Real photos, large HEIC files and difficult negatives need separate coverage.
+
+The folder fixture contains 20,000 tiny source files and 10,000 renamed matches in the destination. It compares both trees and plans 10,000 copies without executing them. RSS includes the interpreter, fixture creation and teardown.
+
+| Implementation | Compare | Merge preview | Last filtered page, compare / merge | Peak RSS |
+|---|---:|---:|---:|---:|
+| In-memory inventories and copy list | 1.551 s | 3.778 s | 1.14 / 1.54 ms | 58,523,648 bytes |
+| SQLite inventories and copy plan, first candidate | 1.493 s | 3.395 s | 1.11 / 1.31 ms | 48,201,728 bytes |
+| Final 0.3.0 DMG | 1.900 s | 3.486 s | 1.12 / 1.26 ms | 43,024,384 bytes |
+
+Peak RSS fell by about 26% between the first and final measurements. Comparison time varied from 1.493 to 1.900 s with the same native algorithm. Disk-backed indexing trades temporary disk space and database writes for bounded memory. These runs do not establish a consistent timing improvement. The million-file run above measured the 0.3 scan implementation before later profile, media and folder changes. It did not measure a million-file recursive merge.

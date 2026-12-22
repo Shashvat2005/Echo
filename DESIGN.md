@@ -57,74 +57,39 @@ components:
     padding: "8px 13px"
 ---
 
-# Design System: Echo
+# Echo desktop design
 
-## Overview
-**Creative North Star: “The Local File Desk.”** Echo uses the quiet structure of a desktop workbench: clear source locations, aligned file details, and a steady sea-green accent that marks the next useful action. Its native Flutter controls keep the interface familiar on macOS and Windows, while paired system appearances preserve the same hierarchy in light and dark mode.
+People organizing files across computers and external drives need to distinguish copies with identical names. Lead with the location, then the evidence, then the decision. At confirmation, show the full path going to Trash or Recycle Bin beside its destination label. Show the independent copy to keep directly below it. Leave similar media out of cleanup.
 
-The visual language is compact and practical. Paths, file names, and keep or move decisions remain readable in dense review screens; color supports those labels rather than carrying meaning alone.
+## Surfaces and actions
 
-**Key Characteristics:**
-- Cool white and deep teal surfaces with sea-green actions.
-- Compact, aligned text with tabular numerals.
-- Destination and selection labels pair color with words and icons.
+The shared Flutter theme lives in [lib/design.dart](lib/design.dart). Keep native window controls. Use a continuous sidebar, aligned toolbar and flat lists. Use a divider when it helps a reader follow a row. Reserve the strongest filled action for the next step. Use compact vector icons for familiar actions and a text label for consequential ones. Sidebar and inspector controls collapse as space narrows. Give paths the available width before showing secondary details.
 
-## Colors
-A cool, low-glare neutral foundation carries a restrained green action color; dark mode shifts the same roles to deep slate and bright mint.
+| Role | Light | Dark | Use |
+|---|---|---|---|
+| Ink | #152d31 | #ecf4f2 | Filenames and headings |
+| Secondary ink | #4c6369 | #acc1c4 | Paths, units and supporting detail |
+| Canvas | #fdfefe | #152025 | Workspace and inputs |
+| Panel | #eff5f5 | #1d2b31 | Sidebar, inspection and drop areas |
+| Divider | #d6e1e1 | #34474c | Between adjacent rows |
+| Primary | #006b59 | #69e2bf | Active view, progress, next step |
+| Selection | #d7f2e9 | #174d45 | Selected or targeted surface |
+| Focus | #335f91 | #a8cdff | Keyboard focus and focused input borders |
+| Warning | #ae3528 | #ffad9c | Errors and proposed removal |
 
-### Primary
-- **Sea Green** (#006b59): Main actions, active navigation, progress, and selected destination labels. In dark mode this role is #69e2bf.
-- **Soft Green Surface** (#d7f2e9): Selected controls and active drop targets. Dark mode uses #174d45.
-- **Blue Focus** (#335f91): Secondary accent and visible keyboard focus. Dark mode uses #a8cdff.
+Respect the system setting by default and persist explicit appearance choices. Pair color with text and icons. Hover adds a light tint. Focus remains distinct from hover. Selection and inspection are separate states. Arrow keys inspect files, Space toggles an eligible target and Escape dismisses dialogs. Show platform names for Quick Look, Trash and Recycle Bin.
 
-### Neutral
-- **Cool White** (#fdfefe): Main light canvas and control surface; dark equivalent is #152025.
-- **Pale Slate** (#eff5f5): Low-emphasis panels and drop surface; dark equivalent is #1d2b31.
-- **Deep Teal Ink** (#152d31): Main text; dark equivalent is #ecf4f2.
-- **Muted Teal Gray** (#4c6369): Secondary text and supporting icons; dark equivalent is #acc1c4.
-- **Quiet Divider** (#d6e1e1): Borders and separators; dark equivalent is #34474c.
-- **Warm Red** (#ae3528): Selected move-to-trash state and errors; dark equivalent is #ffad9c.
+## Type and rhythm
 
-**The Labeled Decision Rule.** A destructive or protective state uses its written destination label alongside its color and icon.
+Use SF Pro Text on macOS, SF Pro Display for large headings and Segoe UI on Windows. Align counts with tabular figures. Use 25 logical pixels for page titles, 19–21 for section and dialog headings, 14–15 for body text and 11–13 for labels. Keep line height near 1.32. Lay out groups with 24 pixels of outer space, 16 between related blocks, 8 between controls and 4 within compact metadata. Use a 7 pixel control radius. Give icon buttons a 40 pixel target. Keep long paths selectable at confirmation.
 
-## Typography
-**Display / Body / Label-Mono Fonts:** macOS uses SF Pro Text and SF Pro Display for larger headings; Windows uses Segoe UI. Tabular figures are enabled throughout for stable numeric columns. The system favors compact, readable desktop text over decorative display styles.
+## Workflow conventions
 
-### Hierarchy
-- **Display** (700, 25px, 1.32 line-height, -0.6px tracking): Primary page heading.
-- **Headline** (600, 21px, 1.32, -0.45px): Dialog and section headings.
-- **Title** (600, 19px, 1.32, -0.3px): Panels and prominent controls.
-- **Body** (400, 14–15px, 1.32): File names, paths, and supporting instructions.
-- **Label** (500–600, 11–13px, 1.32): Tabs, compact metadata, and control labels.
+- **New scan** starts with a single drop area, folder picker and recent locations. Advanced settings expand in place. Keep start disabled without a location.
+- **Scan progress** shows stage, measured counters, current path, pause and cancellation. Show duplicate counts only when known. Keep progress factual while estimates are unavailable.
+- **Review** uses a lazy list, toolbar filters, file context menus, a resizable inspector where space permits and persistent selection totals. Avoid inferring a keeper from list order. Long comparisons use explicit pages.
+- **Photos and folders** use paired previews and aligned headings. Keep comparative measurements close to each image. Prefer names such as Copy, Keep both and Skip conflict over technical codes.
+- **Dialogs and settings** use short headings, labeled fields and visible cancel actions. Search narrows the settings list. Empty views explain the state and offer a next step where available. Errors should identify affected paths, preserve the selection when possible and direct users to History for interrupted work.
+- **Motion** uses a 160 ms transition for changes such as a drop target and zero duration for the shared reduced-motion helper. Button feedback is 130 ms. Tooltips wait 450 ms. Audit framework transitions separately before claiming full reduced-motion coverage.
 
-## Layout
-A desktop navigation rail anchors a flexible work area. The scan home centers its content in a maximum 992px column with 32px side padding; the sidebar remains distinct from the page canvas. Review screens use dense aligned rows and a details pane. The base rhythm is 8px, with 24px outer gutters and larger 16–32px section intervals. Keep file identity and destination visible together as layouts narrow.
-
-## Elevation & Depth
-The interface is predominantly flat. Surface tones, fine one-pixel dividers, and selected fills separate regions; avoid adding decorative shadows. Existing dialogs and popup menus use framework elevation where they need separation.
-
-## Shapes
-Controls and ordinary surfaces use a consistent 7px corner radius. The folder drop surface is a larger 12px rounded rectangle with a thin outline and a selected fill while dragging. Dividers are quiet and one pixel; selected review rows use a tinted fill instead of an oversized border.
-
-## Components
-- **Primary buttons** are compact filled sea-green controls with white labels (43px minimum height, 17px horizontal and 9px vertical padding). Disabled actions use the framework’s muted treatment. Focus receives a 2px secondary-color outline.
-- **Secondary buttons** keep a light surface and green label, with a fine border for outlined actions. Text actions use slightly tighter 13px horizontal padding.
-- **Inputs** are dense, filled fields with 14px horizontal and 13px vertical content padding. Use a quiet outline at rest and a 1.8px green outline on focus.
-- **Navigation** uses a narrow desktop rail, simple Material icons, and a pale green selected background in light mode (deep green in dark mode). Labels remain visible with the icon.
-- **Folder drop surface** pairs a custom folder illustration with a clear prompt and folder picker. Its background and border respond to drag state; the prompt names the action.
-- **File review rows** align a checkbox, name and path, then the keep or trash destination at the far edge. Group headers and the right detail pane use tonal separation and thin dividers.
-- **Destination labels** combine a small icon, explicit action word, and state color: green for Keep, muted for locked, red for Trash.
-
-**The Path-and-Decision Rule.** Keep the file path adjacent to the file name and keep its resulting destination visible in the same row or detail context.
-
-## Do's and Don'ts
-### Do:
-- **Do** use system light and dark appearances with the same role hierarchy.
-- **Do** use tabular figures for sizes, counts, and timestamps.
-- **Do** pair state color with a readable label or icon.
-- **Do** keep dividers thin and use surface tones to organize dense lists.
-
-### Don't:
-- **Don't** use color alone to distinguish Keep, Trash, or protected states.
-- **Don't** introduce decorative shadows to ordinary cards or rows.
-- **Don't** hide paths or destination outcomes when showing file decisions.
+See the [visual review](docs/UX_REVIEW.md) for evidence and open checks.
