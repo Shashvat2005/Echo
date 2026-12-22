@@ -24,21 +24,46 @@ def request(db, cmd, **params):
     return data
 
 
-with tempfile.TemporaryDirectory(prefix='echo-bundle-') as tmp:
-    root = Path(tmp).resolve()
-    db = root / 'index.sqlite'
-    for name in ('First', 'Second'):
-        folder = root / name
-        folder.mkdir()
-        (folder / f'{name}.txt').write_text('Echo fixture', encoding='utf-8')
-    options = dict(roots=[str(root / 'First'), str(root / 'Second')], scope='across')
-    scan = request(db, 'scan', options=options)
-    groups = request(db, 'groups', id=scan['id'])['groups']
-    assert len(groups) == 1 and len(groups[0]['files']) == 2, groups
-    selected = groups[0]['files'][0]['id']
-    plan = request(db, 'plan', id=scan['id'], selected=[selected])
-    assert len(plan['rows']) == 1
-    assert plan['rows'][0]['other'] != plan['rows'][0]['path']
-    assert request(db, 'history')['rows'] == []
-    assert request(db, 'scan', options=options)['stats']['hits'] == 2
-    print('Packaged engine passed scan, review-only planning and rescan.')
+def check_bundle():
+    with tempfile.TemporaryDirectory(prefix='echo-bundle-') as tmp:
+        root = Path(tmp).resolve()
+        db = root / 'index.sqlite'
+        for name in ('First', 'Second'):
+            folder = root / name
+            folder.mkdir()
+            (folder / f'{name}.txt').write_text('Echo fixture', encoding='utf-8')
+        options = dict(roots=[str(root / 'First'), str(root / 'Second')], scope='across')
+        scan = request(db, 'scan', options=options)
+        groups = request(db, 'groups', id=scan['id'])['groups']
+        assert len(groups) == 1 and len(groups[0]['files']) == 2, groups
+        selected = groups[0]['files'][0]['id']
+        plan = request(db, 'plan', id=scan['id'], selected=[selected])
+        assert len(plan['rows']) == 1
+        assert plan['rows'][0]['other'] != plan['rows'][0]['path']
+        assert request(db, 'history')['rows'] == []
+        assert request(db, 'scan', options=options)['stats']['hits'] == 2
+        print('Packaged engine passed scan, review-only planning and rescan.')
+
+        left, right = root / 'First', root / 'Second'
+        assert request(db, 'compareFiles', left=str(left/'First.txt'),
+                       right=str(right/'Second.txt'))['identical']
+        (left/'note.txt').write_bytes(b'generated source')
+        (right/'note.txt').write_bytes(b'generated destination')
+        (left/'new.txt').write_bytes(b'new generated file')
+        sides = dict(left=str(left), right=str(right))
+        pair = request(db, 'compare', **sides)
+        assert pair['shared'] == 1 and pair['counts']['Source only'] == 2
+        preview = request(db, 'mergePlan', skipConflicts=True, **sides)
+        assert preview['counts']['Skip conflict'] == 1
+        assert preview['counts']['Skip identical'] == 1
+        assert preview['counts']['Copy'] == 1
+        result = request(db, 'merge', confirmed=True, token=preview['token'])
+        assert result == {'completed': 1, 'remaining': 0}, result
+        assert (right/'note.txt').read_bytes() == b'generated destination'
+        assert (right/'new.txt').read_bytes() == (left/'new.txt').read_bytes()
+        assert request(db, 'history')['rows'][0]['state'] == 'Complete'
+        print('Packaged engine passed byte comparison, conflict skipping, merge and journal.')
+
+
+if __name__ == "__main__":
+    check_bundle()
