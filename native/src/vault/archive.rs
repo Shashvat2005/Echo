@@ -119,6 +119,10 @@ pub(super) fn unchanged(tree: &Tree, rehash: bool) -> Result<()> {
     stage("Rechecking original files", tree.items.len() as u64);
     let fresh = inventory(&tree.root, tree.projects.clone(), true, tree.copy_links)?;
     ensure!(
+        tree.surrounding == fresh.surrounding && (tree.blocked || !fresh.blocked),
+        "Project context changed. Review the project again."
+    );
+    ensure!(
         fresh.identity == tree.identity
             && tree.root_stamp == fresh.root_stamp
             && fresh.items.len() == tree.items.len(),

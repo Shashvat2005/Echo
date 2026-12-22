@@ -1030,6 +1030,49 @@ fn vault_package_choices_are_never_automatic_or_destructive() -> Result<()> {
 }
 
 #[test]
+fn vault_invalidates_plans_when_a_parent_becomes_a_workspace() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let out = t.path().join("out");
+    fs::create_dir(&out)?;
+    for marker in [
+        ".git",
+        "Cargo.toml",
+        "pnpm-workspace.yaml",
+        "package.json",
+        "pubspec.yaml",
+        "settings.gradle.kts",
+    ] {
+        let parent = t.path().join(format!("workspace-{marker}"));
+        let root = parent.join("starter");
+        fs::create_dir_all(&root)?;
+        fs::write(root.join("package.json"), "{}")?;
+        let plan = send(
+            db,
+            json!({"cmd":"vaultPlan","projects":[root],"destination":out,"mode":"free"}),
+        );
+        fs::write(parent.join(marker), "new parent context")?;
+        let run = send(
+            db,
+            json!({"cmd":"vaultRun","token":plan["token"],"confirmed":true}),
+        );
+        let result = &run["results"][0];
+        assert!(
+            result["error"]
+                .as_str()
+                .is_some_and(|s| s.contains("changed")),
+            "{result}"
+        );
+        assert!(result["recycleToken"].is_null());
+        assert_eq!(fs::read_dir(&out)?.count(), 0);
+        assert_eq!(fs::read_to_string(root.join("package.json"))?, "{}");
+    }
+    Ok(())
+}
+
+#[test]
 fn vault_rechecks_source_and_archive_before_second_confirmation() -> Result<()> {
     let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
     let t = tempdir()?;
@@ -1040,11 +1083,11 @@ fn vault_rechecks_source_and_archive_before_second_confirmation() -> Result<()> 
     let root = t.path().join("sample");
     fs::create_dir(&root)?;
     fs::write(root.join("package.json"), "{}")?;
-    for damage in [true, false] {
+    for (damage, parent_changed) in [(true, false), (false, false), (false, true)] {
         fs::write(root.join("src.js"), "// generated")?;
         vault::test_receipt_revalidation(
             &store::open(db)?,
-            &json!({"projects":[root],"destination":t.path(),"db":db,"damage":damage}),
+            &json!({"projects":[root],"destination":t.path(),"db":db,"damage":damage,"parentChanged":parent_changed}),
         )?;
         assert!(root.exists());
     }

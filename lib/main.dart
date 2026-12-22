@@ -601,7 +601,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
           title: const Text('Local data and privacy'),
-          subtitle: const Text('Echo 0.4.0 (6)  ·  Show index location'),
+          subtitle: const Text('Echo 0.4.0 (7)  ·  Show index location'),
           children: [
             const Text(
               'Scans stay on this computer. The index includes paths and fingerprints. Managed libraries, links and offline placeholders are excluded.',

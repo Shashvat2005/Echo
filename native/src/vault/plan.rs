@@ -420,7 +420,8 @@ fn recycle_using(
         }
         archive::unchanged(&w.tree, false)?;
         ensure!(
-            !extra(root, &fs::symlink_metadata(root)?)
+            surrounding(root).is_empty()
+                && !extra(root, &fs::symlink_metadata(root)?)
                 && files::inspect(text(&w.out)?)?.stamp == r.stamp
                 && files::directory_identity(root)? == w.tree.identity
                 && !CANCEL.load(Relaxed),
@@ -455,7 +456,12 @@ pub(crate) fn test_receipt_revalidation(db: &Connection, q: &Value) -> Result<()
     let mut confirmation = json!({"db":q["db"],"token":token,"confirmed":false});
     let reject = |_: &str| -> Result<()> { panic!("Recycler must not be called") };
     assert!(recycle_using(db, &confirmation, reject).is_err());
-    if q["damage"] == true {
+    if q["parentChanged"] == true {
+        fs::write(
+            src.parent().unwrap().parent().unwrap().join("go.work"),
+            "go 1.22",
+        )?;
+    } else if q["damage"] == true {
         fs::write(path, b"broken")?;
     } else {
         fs::write(src, b"new source")?;

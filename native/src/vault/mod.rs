@@ -162,9 +162,47 @@ fn suppressed(s: &str) -> bool {
         || s.ends_with(".xcodeproj")
         || s.ends_with(".xcworkspace")
 }
+#[derive(PartialEq, Eq)]
+enum MarkerStatus {
+    Present,
+    Unknown,
+}
+
+// Never follow a parent marker. Only a definite absence rules out a workspace.
+fn marker_status(path: &Path) -> Option<MarkerStatus> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Some(MarkerStatus::Present),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(MarkerStatus::Unknown),
+    }
+}
+
 fn git_context(path: &Path) -> bool {
     path.ancestors()
-        .any(|p| p.join(".git").try_exists().unwrap_or(true))
+        .any(|p| marker_status(&p.join(".git")).is_some())
+}
+
+fn surrounding(root: &Path) -> BTreeMap<PathBuf, MarkerStatus> {
+    let mut found = BTreeMap::new();
+    for parent in root.ancestors().skip(1) {
+        for name in [
+            ".git",
+            "Cargo.toml",
+            "pnpm-workspace.yaml",
+            "package.json",
+            "go.work",
+            "pubspec.yaml",
+            "pom.xml",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ] {
+            let path = parent.join(name);
+            if let Some(status) = marker_status(&path) {
+                found.insert(path, status);
+            }
+        }
+    }
+    found
 }
 fn markers(root: &Path) -> Result<BTreeSet<String>> {
     let mut names = BTreeSet::new();
@@ -326,6 +364,7 @@ impl Item {
 }
 struct Tree {
     root: PathBuf,
+    surrounding: BTreeMap<PathBuf, MarkerStatus>,
     identity: (u64, u64),
     root_stamp: String,
     copy_links: bool,
@@ -610,16 +649,17 @@ fn inventory(
     let mut names = HashSet::new();
     let mut total = 0u64;
     let mut excluded = 0;
-    let git = git_context(root) || projects.values().any(|p| !p.git.is_empty());
+    let surrounding = surrounding(root);
+    let git = marker_status(&root.join(".git")).is_some()
+        || surrounding.keys().any(|p| p.ends_with(".git"))
+        || projects.values().any(|p| !p.git.is_empty());
     if git {
-        warnings.insert("Git context detected. All potential artifacts are retained to protect tracked and local changes.".into());
+        warnings.insert("Git context detected or uncertain. All potential artifacts are retained to protect tracked and local changes.".into());
     }
-    if root.ancestors().skip(1).any(|p| {
-        p.join(".git").exists()
-            || p.join("pnpm-workspace.yaml").exists()
-            || p.join("Cargo.toml").exists()
-    }) {
-        warnings.insert("The surrounding repository or workspace is outside this archive.".into());
+    if !surrounding.is_empty() {
+        warnings.insert(
+            "A parent project or workspace may be outside this archive. Keep the original.".into(),
+        );
         blocked = true;
     }
     for p in projects.values() {
@@ -867,6 +907,7 @@ fn inventory(
     );
     Ok(Tree {
         root: root.to_owned(),
+        surrounding,
         identity,
         root_stamp,
         copy_links,

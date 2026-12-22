@@ -43,6 +43,16 @@ def check():
         (external/'go.mod').write_bytes(b'module example.invalid/generated')
         found = request(db, 'vaultDiscover', roots=[str(project), str(external)])
         assert len({p['drive'] for p in found['projects']}) == 2
+        local_out = root/'LocalArchives'
+        local_out.mkdir()
+        free = request(db, 'vaultPlan', projects=[str(external)], mode='free',
+                       destination=str(local_out))
+        archive = request(db, 'vaultRun', token=free['token'], confirmed=True)['results'][0]
+        assert archive['verified'] and request(db, 'vaultVerify', path=archive['path'])['verified']
+        assert bool(archive.get('recycleToken')) == free['projects'][0]['canRecycle']
+        assert (external/'go.mod').read_bytes() == b'module example.invalid/generated'
+        print('Free mode kept original. Eligible for separate confirmation:',
+              free['projects'][0]['canRecycle'], free['warnings'])
         huge = external/'sparse.dat'
         with huge.open('wb') as stream:
             stream.truncate(160 * 1024**2)
@@ -61,7 +71,9 @@ def check():
     finally:
         subprocess.run(['/usr/bin/hdiutil', 'detach', str(mount)], check=True)
     failed = request(db, 'vaultRun', token=pending['token'], confirmed=True)['results'][0]
-    assert 'error' in failed and not request(db, 'vaultLibrary')['archives'][0]['verified']
+    library = {entry['path']: entry for entry in request(db, 'vaultLibrary')['archives']}
+    assert 'error' in failed and not library[result['path']]['verified']
+    assert library[archive['path']]['verified']
     left = request(db, 'vaultDiscover', roots=[str(external), str(project)])
     assert len(left['projects']) == 1 and left['skipped'] >= 1 and project.is_dir()
     print('Detached safely. Pending write refused, library invalidated and connected root still readable.')

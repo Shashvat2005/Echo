@@ -45,6 +45,17 @@ def check():
         def run(plan):
             return request(db, 'vaultRun', token=plan['token'], confirmed=True)
 
+        parent = root/'Workspace'
+        child = parent/'Child'
+        child.mkdir(parents=True)
+        (child/'package.json').write_bytes(b'{}')
+        preview = request(db, 'vaultPlan', projects=[str(child)], destination=str(out), mode='free')
+        (parent/'.git').mkdir()
+        changed = run(preview)['results'][0]
+        assert 'changed' in changed['error'] and 'recycleToken' not in changed
+        assert not any(out.iterdir()) and (child/'package.json').read_bytes() == b'{}'
+        print('Refused stale preview after parent became a Git repository.')
+
         def interrupt(paths, action):
             preview = plan(paths)
             with ThreadPoolExecutor(max_workers=1) as pool:
