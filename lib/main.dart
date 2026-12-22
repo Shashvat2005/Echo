@@ -11,6 +11,7 @@ import 'design.dart';
 import 'file_compare.dart';
 import 'home.dart';
 import 'review.dart';
+import 'vault.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -745,6 +746,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   }
 
   Widget body() => switch (page) {
+    'Project Vault' => ProjectVault(engine: engine, run: run, notify: notify),
     'New scan' => ScanHome(
       key: ValueKey(generation),
       options: options,
@@ -821,6 +823,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       ('New scan', Icons.create_new_folder_outlined),
       if (result != null) ('Review', Icons.file_copy_outlined),
       ('Compare', Icons.compare_arrows_rounded),
+      ('Project Vault', Icons.inventory_2_outlined),
       ('History', Icons.history),
       ('Profiles', Icons.bookmarks_outlined),
       ('Preferences', Icons.tune_outlined),
@@ -878,12 +881,17 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     child: Center(
                       child: ValueListenableBuilder<Data>(
                         valueListenable: status,
-                        builder: (_, value, _) => ScanProgress(
-                          operation: busy!,
-                          status: value,
-                          onPause: () => invoke({'cmd': 'pause'}),
-                          onCancel: () => invoke({'cmd': 'cancel'}),
-                        ),
+                        builder: (_, value, _) => busy!.startsWith('vault')
+                            ? VaultProgress(
+                                status: value,
+                                cancel: () => invoke({'cmd': 'cancel'}),
+                              )
+                            : ScanProgress(
+                                operation: busy!,
+                                status: value,
+                                onPause: () => invoke({'cmd': 'pause'}),
+                                onCancel: () => invoke({'cmd': 'cancel'}),
+                              ),
                       ),
                     ),
                   ),

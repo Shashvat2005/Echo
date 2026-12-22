@@ -48,6 +48,20 @@ class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
         }
         return
       case "reveal": NSWorkspace.shared.activateFileViewerSelecting([url])
+      case "code":
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCode"),
+              (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+          result(FlutterError(code: "code", message: "VS Code or folder unavailable", details: nil))
+          return
+        }
+        NSWorkspace.shared.open([url], withApplicationAt: app, configuration: .init()) { _, error in
+          DispatchQueue.main.async {
+            if let error {
+              result(FlutterError(code: "code", message: error.localizedDescription, details: nil))
+            } else { result(nil) }
+          }
+        }
+        return
       case "open":
         guard NSWorkspace.shared.open(url) else {
           result(FlutterError(code: "open", message: "Unable to open this file", details: nil))
