@@ -1,0 +1,78 @@
+# Project Vault · Echo 0.4.0
+
+Project Vault finds development projects, estimates space attributable to generated files and creates verified ZIPs. It runs independently of the duplicate index. Use generated test copies for this development build. Keep a separate backup of important work. [See the desktop workflow](docs/screens/vault/README.md).
+
+## Using the Vault
+
+1. Choose **Project Vault → Add folder** or drop directories. Discovery reads file metadata, bounded manifest contents and some compiler signatures. It does not execute build tools. The application remembers the most recent location list. macOS may require selecting a location again after launch.
+2. Check the **Savings** order. Larger high-confidence exclusions come first, followed by larger projects for ties. This estimate excludes ZIP compression and does not predict freed physical blocks. Expand a parent to see component sizes. A parent includes descendants. Dashboard totals count the parent once. An icon and technology name identify each project. Open the row for the breakdown, confidence, warnings and recovery commands.
+3. Select a parent or individual components. Selecting a descendant replaces a selected ancestor and vice versa. **Review options** starts with **Archive project**. Choose a destination outside every selected source. Compression 0 stores file payloads. Higher levels use Deflate with a preference for storing compressed file types. Generated metadata is compressed.
+4. Inspect **All**, **Kept**, **Excluded** and **Sensitive** entries. A keep override restores a whole group of proposed exclusions to the ZIP. A change requires **Update preview**. Check every uncertain package before choosing to omit it. The source-only option omits Git history, including stashes and local LFS objects. Only archive-and-keep supports those choices.
+5. **Create and verify ZIP** runs one project at a time. A completed project remains valid if another fails. Cancel stops further work. Check File operations in History if a task fails or is interrupted.
+6. **Archive library** lists the latest 500 locally registered paths. It shows recorded sizes and the date, component information and status at the last check. A changed file stamp or unavailable path invalidates that status. Verify before relying on an archive. Moving a ZIP to another computer requires **Import ZIP** there. Forgetting an entry leaves the ZIP in place.
+7. **Restore** takes an existing destination and creates a new child with the original project name. A collision is an error. Echo verifies the archive before extracting and again while streaming the retained entries. The archive remains intact. Source extraction does not prove the project runs. Review every command, script, IDE setting and dependency before using it. Finder, Explorer and VS Code actions are user initiated. The app never runs suggested commands.
+
+## Detection and accounting
+
+The Rust dispatcher in [vault/mod.rs](native/src/vault/mod.rs) walks selected roots without following links. [rules.rs](native/src/vault/rules.rs) reads known manifests up to 512 KiB each. Technology and version labels are evidence from names, manifest fields and a few textual patterns. They are not installed-SDK checks. Strong markers give High confidence, weaker evidence gives Review, and a bare Git marker or dependency-only folder can be a Hint. Hide hints to suppress standalone tentative results. Confidence in project identity is separate from permission to exclude files.
+
+| Family | Detection examples and recommendations |
+|---|---|
+| Node.js, JavaScript and TypeScript | package.json, lockfiles, packageManager and configs. React, Next.js, Vue, Angular, Vite, Svelte, Electron, Express, NestJS, Turbo and Nx. Recommends npm, pnpm, Yarn or Bun based on evidence. |
+| Flutter and Dart | pubspec, Dart SDK hints, Flutter markers and platform layout. Dart and Flutter use their own pub get commands. Native Gradle and Rust components can appear underneath. |
+| Java and Kotlin | Maven POM, modules, Gradle settings, build files and wrappers, Android and Spring Boot markers. Recommends the wrapper where recognized. |
+| Python | pyproject, setup, requirements, Pipenv, Poetry, uv and Conda indicators. Warns on environment metadata and evidence of editable installations. |
+| Rust and Go | Cargo manifests, lockfiles and workspaces, Go modules, sums and workspaces. A lockfile selects a locked Cargo build. |
+| Additional families | SwiftPM, Xcode, CocoaPods, CMake and Make with C or C++, .NET, PHP Composer, Ruby Bundler and Unity. Some families have detection only. |
+
+The nearest identified ancestor supplies the hierarchy. Workspace declarations and nested manifests identify related components, but Echo does not resolve every workspace glob, imported build or dependency graph. It suppresses recursive root detection in dependency, vendor, VCS and common output directories. Size accounting still visits their contents. Logical file sizes include each path, including hard-linked aliases. Selecting a nested project can leave parent manifests, linked history and packages outside the archive. Warnings cover some local paths, patch references, linked Git metadata, alternates, LFS and submodules. There is no remote availability check.
+
+## What may be excluded
+
+The inventory starts with all files retained. The default rules are deliberately narrow. A directory name or ignore rule never suffices. Discovery groups dependencies, build output, caches, Git, assets, source, protected and unknown bytes. The actual preview lists files and reasons. Artifact summaries are capped at 256 groups per project.
+
+| Evidence | Default |
+|---|---|
+| Cargo target with cache signature, rustc state and fingerprinted debug or release dependency outputs | Exclude recognized rmeta, rlib, object and dependency files only. |
+| CPython cache with a bytecode header, matching source filename and cache tag | Exclude the matching pyc. |
+| Dart pub-generated package_config.json or a Flutter kernel with signature in a fingerprinted flutter_build folder | Exclude the recognized file only. |
+| JVM class header under a recognized Maven or Gradle classes path with matching Java source | Exclude the corresponding top-level class. Nonmatching layouts stay. |
+| npm package with matching installed and project lock records | Keep. Offer explicit omission only for a narrow subset of top-level unscoped public registry packages in archive-and-keep. |
+| Git context, vendor and patch trees, unmatched output, virtual environments, Pods, caches, .NET bin/obj, Swift build trees, Unity Library and other uncertain dependencies | Keep. Some layouts also block archiving or original recycling. |
+
+The [npm review](native/src/vault/dependencies.rs) compares name, version, declared dependency, resolution and integrity strings, checks for scripts and restricts the file layout. It requires both lockfiles, skips workspaces, and offers at most 128 choices. It does not verify installed bytes against a registry tarball. A locally edited JavaScript file can have matching version evidence. Omit it only after inspection. Git contexts retain even recognizable compiler output to protect tracked changes. No Git commands are run by Echo. Generated signatures are heuristics, not proof that the original build can be reproduced.
+
+Source, untracked changes, history, available LFS objects, manifests, wrappers, lockfiles, local libraries, configurations, user data, models, notebooks, databases, assets and unknown files are retained by default. Filename-based warnings cover common environment files, credentials, certificates, signing keys and service-account files. They cannot identify every secret. **ZIPs are unencrypted.** Manifests hold paths, sizes, commands, hashes and warnings. File contents are never copied into diagnostic metadata. Paths and hashes themselves may be sensitive. The local index and archives require private storage.
+
+## Operations and integrity
+
+[plan.rs](native/src/vault/plan.rs) binds one immutable inventory, database and destination identity to a single-use confirmation token. The engine rejects overlapping selections and destinations inside the source. It hashes all regular files for the plan, including excluded files. It checks free space, permissions, protection preferences and source changes. Cancel and pause checks are cooperative. The process serializes jobs. An OS lock also serializes writers using the same database.
+
+- **Archive project** leaves the original intact. [archive.rs](native/src/vault/archive.rs) streams up to 256 KiB at a time into a temporary file at the destination. It checks hashes as it writes. The final name uses ProjectName_YYYY-MM-DD.zip in UTC with numbered collision suffixes. Publication requires an unchanged destination, staged identity and stamp, a verified archive and a fresh source inventory and byte check. It never replaces an existing ZIP.
+- **Clean project** lists only high-confidence files for a separate approval. Each handoff rechecks content, identity, Git context, protection, stream count and single-link status. Approved files go individually to the platform bin. Empty directories remain. A failure can leave a partly completed cleanup. Check History. There is no permanent fallback.
+- **Archive and free space** first creates and verifies the ZIP. Only an eligible project gets a separate, expiring confirmation. A second check pins the archive, verifies its manifest and payload against the plan and rechecks the source, stamps, permissions and protected locations before the native bin handoff. A new plan or restart invalidates receipts. Linked history, ambiguous metadata, hard links and incomplete evidence can withhold approval. This Mac reported extended metadata on ordinary test projects, so they stayed in place. Windows is conservative about metadata and withholds original recycling. No whole-project bin move was performed during acceptance.
+
+SQLite records a pending operation before a write and records the outcome after it. Startup marks unfinished operations interrupted. No replay occurs. A crash can leave a hidden .echo-vault-*.partial or .echo-restore-* directory. Inspect the original, final path and History before retrying. Do not treat partial output as verified. USB disconnection and concurrent edits can still occur after the last check. Echo has no atomic snapshot or lock on unrelated writers. Close active builds and databases before archiving. Space in the bin can remain allocated.
+
+### ZIP layout and restoration limits
+
+A standard single-volume ZIP or ZIP64 contains retained files under `Project/` and generated `Echo/manifest.json` and `Echo/RESTORE.md`. User files called Echo or RESTORE.md remain under Project. Format 1 records project, UTC date, original and excluded sizes, source-only status, component paths, technologies, version hints, instructions, warnings, entry paths, sizes, timestamps, modes, exclusion reasons and BLAKE3 hashes. The guide has its own hash. The ZIP reader reopens every retained entry, checks names, types, modes, counts and sizes, and compares decompressed BLAKE3 digests. Creation also compares the emitted manifest with the original planned bytes. The manifest is unsigned. A malicious replacement of both payload and manifest can pass consistency checks. Only open trusted code.
+
+Imports require the Echo format. Generic ZIPs, encrypted entries, links, unsafe names, managed library paths, case or Unicode collisions, overlapping entries, unsupported types and excessive expansion are rejected. Extraction stages a sibling directory and uses exclusive publication. Unix permission bits and file modification times are restored where supported. ACLs, extended attributes, resource forks, ownership, individual link relationships, directory timestamps and Windows metadata are not faithfully represented. Trees with symlinks, including common npm .bin links and many Python environments, need a different backup method. Managed Apple Photos integration is outside the product scope. Managed libraries remain protected.
+
+The current bounds include 64 input roots, 5,000 detected roots per discovery, 128 independent selections, 100,000 inventory entries per batch, 16 MiB of relative path data per project, depth below 100 and 512 GiB logical content per project. Import limits include a 64 MiB central directory, 48 MiB manifest, 4 MiB guide and 1 MiB of component and warning summaries. Metadata scales with inventory size even though payloads stream. Files over 4 GiB use ZIP64. Test before depending on an unfamiliar filesystem or archive tool.
+
+## Verification on macOS
+
+All acceptance inputs were generated in disposable directories or new disk images. The application never invokes the build harnesses.
+
+| Probe | Result and boundary |
+|---|---|
+| [Mixed fixture set](tool/vault_roundtrip.py) | All 19 expected paths matched, including 13 declared projects, five additional nested components and one dependency-only hint. The markerless negative remained absent. Eleven top-level and two separately selected child ZIPs round-tripped with byte comparisons, including an edited local package. |
+| [Marker matrix](tool/vault_detection.py) | All 29 paths matched expected labels, including two hints. All three negative controls stayed out. The hint-free pass produced 27 roots and the aggregate matched generated file sizes. These are deterministic fixtures, not a population accuracy estimate. |
+| [Rebuilds](tool/vault_builds.py) | Offline Flutter resolution before and after omission of the generated config, then a passing widget test. Local npm dependency installed before archive and reinstalled via npm ci with scripts disabled, then a Node assertion. Java source compiled with javac, its class omitted, then rebuilt and run. CMake C++, SwiftPM, .NET 10 and Ruby generated programs ran. A generated Git repository passed fsck and HEAD verification with untracked and uncommitted files preserved. |
+| Additional toolchains | Cargo built an extracted no-dependency binary offline. Python created a new venv, installed an empty requirements set offline and imported the fixture. Go compiled a package with no test cases. Next.js, Spring Boot Maven, Android Gradle and the combined Flutter/Rust application were checked as source archives. They did not receive full platform or production dependency builds. |
+| [Failure probes](tool/vault_safety.py) and Rust tests | Correctly refused CRC-valid modified content, unsafe paths, links, forged sizes, edited guide, changed source and destination, expired confirmations and extraction collisions. Cancellation, abrupt writer exit and independent partial batch completion were exercised. Unix executable permissions and Unicode paths passed. |
+| [Storage](tool/vault_volume.py) and [timings](BENCHMARKS.md) | A disposable APFS image covered cross-volume archive, restore, capacity failure and detachment. One generated ordinary duplicate on a new image went through Foundation and was recreated from the surviving copy. No whole project was recycled. ZIP64 passed a file larger than 4 GiB. Physical removable and network storage remain untested. |
+
+The sandboxed macOS development window displayed Vault. The native picker reached the generated folder but Open stayed disabled under automation. The widget workflow uses injected locations and the actual Rust bridge. The packaged library was also exercised independently of the sandbox. Windows Rust tests were type-checked only. The macOS binary uses ad hoc signing. External package availability, credentials, SDK installation and build reproducibility remain the user's responsibility.

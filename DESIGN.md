@@ -93,3 +93,11 @@ Use SF Pro Text on macOS, SF Pro Display for large headings and Segoe UI on Wind
 - **Motion** uses a 160 ms transition for changes such as a drop target and zero duration for the shared reduced-motion helper. Button feedback is 130 ms. Tooltips wait 450 ms. Audit framework transitions separately before claiming full reduced-motion coverage.
 
 See the [visual review](docs/UX_REVIEW.md) for evidence and open checks.
+
+## Project Vault
+
+Lead with the question “Which projects can safely save the most space?” The Savings sort orders projects by high-confidence exclusion bytes, then size. A large dependency folder with no reliable evidence stays out of that estimate. Explain zeroes and uncertainty in the inspector. Use measured ZIP sizes only after verification.
+
+Keep the project hierarchy and checkboxes separate from inspection. Arrow keys move the focused row, Space selects and Enter opens details. Compact windows wrap the header and omit the Modified column. Keep overview totals disjoint. Show the exact selected paths, the proposed omissions and unencrypted-archive warning before the primary action. Changing an inclusion or optional npm choice requires another preview. Default to archiving with the source intact.
+
+Use a persistent scrollbar in the guide and name the root component. Treat extracted source, commands still to review and an independently verified ZIP as distinct states. File operations offers Restore copy only where evidence exists. Its confirmation names both paths and explains the loss of original metadata. See [rendered Vault views](docs/screens/vault/README.md).

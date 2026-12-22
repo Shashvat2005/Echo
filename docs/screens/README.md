@@ -7,3 +7,7 @@ Compare [home before](before/home.png) and [after](after/light/home.png), [revie
 The macOS fixture command is `flutter test --no-pub --dart-define=ECHO_SNAPSHOTS=true test/screens_test.dart`. The output in .local/screens uses logical pixel sizes. Small is 830×575 at 1×, light is 1120×740 at 1×, dark is 1120×740 at 2×, and wide is 1728×1070 at 2×. The wide frame simulates a large window. Only the test view metrics change. No display or desktop settings change.
 
 For the 0.3.0 release check, the native app was also inspected in dark appearance at its original size, then zoomed to the desktop for Preferences and restored. These live checks are separate from the saved, repeatable synthetic captures. The [review](../UX_REVIEW.md) records the changes and remaining manual checks.
+
+## Project Vault in 0.4.0
+
+[Open the Vault screenshots](vault/README.md). Regenerate with `flutter test --no-pub --dart-define=ECHO_VAULT_SNAPSHOTS=true test/vault_workflow_test.dart` on macOS. The harness renders four window sizes, invokes Rust on generated projects and writes to .local/vault-shots. The original before/after gallery documents earlier releases.

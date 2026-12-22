@@ -16,3 +16,20 @@ If strict verification reports a modified nested framework after incremental Flu
 The [example settings](../tool/DeveloperID.xcconfig.example) are inert and contain no credentials. For an authorized distribution build, apply them to the Runner Release configuration in a separate local configuration with the correct team and certificate. Audit sandbox entitlements and every embedded binary. Confirm the Developer ID identity, hardened runtime, secure timestamp and absence of debugging privileges. Test both architectures on clean Macs and exercise folder authorization and native recycling with explicitly authorized generated data.
 
 Follow [Apple’s notarization instructions](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) after separate authorization for any upload. Sign the final disk image, submit with notarytool, inspect the result, and staple and validate the accepted ticket. Test Gatekeeper from a fresh download. The local scripts do not submit, publish, purchase certificates or access distribution credentials.
+
+## 0.4.0 Vault checks
+
+Both packaged slices now exercise a generated project with retained sensitive data, verified Dart exclusions, Unicode names and a safe restore. The following additional probes use a locally built release core. The builds script requires the named offline SDKs and runs only its own generated examples. The volume probe creates and ejects a new APFS sparse image. It leaves the temporary image available for inspection. Its separate native bin option is intentionally absent here.
+
+```sh
+export PYTHONDONTWRITEBYTECODE=1
+core=build/macos/Build/Products/Release/Echo.app/Contents/Frameworks/echo_core.framework/echo_core
+python3 tool/vault_detection.py "$core"
+python3 tool/vault_safety.py "$core"
+python3 tool/vault_roundtrip.py "$core"
+python3 tool/vault_builds.py "$core"
+python3 tool/vault_volume.py "$core"
+/usr/bin/time -l python3 tool/vault_bench.py "$core"
+```
+
+The optional `--zip64` benchmark needs at least 10 GiB of free temporary storage. The crash probe exits its generated writer subprocess while a ZIP is in flight. It never terminates an interactive Echo instance.
