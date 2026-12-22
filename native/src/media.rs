@@ -253,13 +253,76 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
 pub fn list(db: &Connection, id: i64, q: &Value) -> Result<Value> {
     let rows = store::collect(
         db,
-        "SELECT f.path,g.path,f.category,distance,ms1,ms2 FROM media_pairs p JOIN files f ON p.a=f.id JOIN files g ON p.b=g.id WHERE p.scan=? ORDER BY distance,p.rowid LIMIT 30 OFFSET ?",
+        "SELECT f.path,g.path,f.category,distance,ms1,ms2,f.id,g.id FROM media_pairs p JOIN files f ON p.a=f.id JOIN files g ON p.b=g.id WHERE p.scan=? ORDER BY distance,p.rowid LIMIT 30 OFFSET ?",
         params![id, q["offset"].as_i64().unwrap_or_default()],
         |r| {
             Ok(
-                json!({"a":r.get::<_,String>(0)?,"b":r.get::<_,String>(1)?,"category":r.get::<_,String>(2)?,"distance":r.get::<_,i64>(3)?,"ms1":r.get::<_,i64>(4)?,"ms2":r.get::<_,i64>(5)?}),
+                json!({"firstId":r.get::<_,i64>(6)?,"secondId":r.get::<_,i64>(7)?,"a":r.get::<_,String>(0)?,"b":r.get::<_,String>(1)?,"category":r.get::<_,String>(2)?,"distance":r.get::<_,i64>(3)?,"ms1":r.get::<_,i64>(4)?,"ms2":r.get::<_,i64>(5)?}),
             )
         },
     )?;
     Ok(json!({"rows":rows}))
+}
+
+/// Produce only a bounded display frame. The caller rechecks the indexed path
+/// after both tools return. No user-provided filter graph or network inputs.
+pub fn preview(path: &str, stamp: &str, video: bool) -> Result<Value> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let _guard = files::checked(path, stamp)?;
+    let probe = output(
+        &tool("ffprobe")?,
+        &[
+            "-select_streams",
+            if video { "v:0" } else { "a:0" },
+            "-show_entries",
+            "stream=width,height,sample_rate:format=duration",
+            "-of",
+            "json",
+            "-i",
+            path,
+        ],
+    )?;
+    let meta: Value = serde_json::from_slice(&probe)?;
+    let stream = &meta["streams"][0];
+    let duration = string(&meta["format"], "duration")?.parse::<f64>()?;
+    ensure!(duration.is_finite() && duration > 0.0, "No duration");
+    let mut out = json!({"seconds":duration});
+    if video {
+        let pos = format!("{:.3}", duration * 0.25);
+        let jpg = output(
+            &tool("ffmpeg")?,
+            &[
+                "-nostdin",
+                "-threads",
+                "1",
+                "-ss",
+                &pos,
+                "-i",
+                path,
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=384:216:force_original_aspect_ratio=decrease",
+                "-q:v",
+                "5",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ],
+        )?;
+        out["image"] = json!(STANDARD.encode(jpg));
+        out["width"] = stream["width"].clone();
+        out["height"] = stream["height"].clone();
+    } else {
+        out["sampleRate"] = stream["sample_rate"].clone();
+    }
+    ensure!(
+        files::inspect(path)?.stamp == stamp,
+        "Media changed during preview"
+    );
+    Ok(out)
 }

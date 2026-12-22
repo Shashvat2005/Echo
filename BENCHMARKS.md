@@ -39,3 +39,24 @@ done
 
 ## Release follow-up
 The table above records the 21 Dec 2026 baseline before member paging, cancellation hooks and additional indexes. On 22 Dec the 0.2.1 code repeated the 10,000-file benchmark. The initial scan took 492 ms with 120 ms of enumeration and 296 ms of hashing for 40,960,000 bytes. The scan reused 10,000 hashes in 202 ms on the next pass. The database grew from 12,308,480 to 21,467,136 bytes. Cancellation during enumeration took 558 µs. Process RSS peaked at 28,278,784 bytes. The two single runs do not establish a speedup. The largest fixture has not been repeated with the new schema. The Flutter control test confirms event-loop delivery of pause, resume and cancel, without measuring frame times.
+
+## 0.3 development rerun · 22 Dec 2026
+
+Same host and generator, 4 KiB files, 20% redundant, three workers. Release runs recorded in .local/logs/v3-final-*. Polling starts after the worker enters enumeration to exclude stale status from the previous job. Durations are milliseconds except where marked. Enumeration ends before cache matching, so phase timings have a different boundary from the original table. Save includes the final overview. Totals also include setup and index work between phases.
+
+| Files | Pass | Total | Enumerate | Hash | Group | Save | DB bytes |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 10,000 | Initial | 388 | 81 | 227 | 39 | 17 | 12,333,056 |
+| 10,000 | Cached | 175 | 82 | 0 | 40 | 7 | 21,491,712 |
+| 100,000 | Initial | 6,659 | 1,072 | 4,290 | 909 | 220 | 123,150,336 |
+| 100,000 | Cached | 2,578 | 937 | 0 | 1,054 | 122 | 215,793,664 |
+| 1,000,000 | Initial | 160,772 | 22,232 | 114,866 | 18,267 | 3,394 | 1,235,836,928 |
+| 1,000,000 | Cached | 60,339 | 23,583 | 0 | 23,545 | 3,120 | 2,162,954,240 |
+
+| Files | First / last 30-group page, ms | Cancel, µs | Max RSS bytes | Peak footprint bytes |
+|---:|---:|---:|---:|---:|
+| 10,000 | 0.988 / 1.027 | 457 | 29,212,672 | 22,856,184 |
+| 100,000 | 1.021 / 1.477 | 424 | 55,689,216 | 47,874,552 |
+| 1,000,000 | 2.160 / 6.093 | 354 | 53,051,392 | 45,941,240 |
+
+At one million, the initial pass read 4,096,000,000 bytes at about 35.7 MB/s during hashing. It enumerated about 45,000 files/s. The repeat reused 1,000,000 hashes and read zero content bytes. Both pages were validated against 200,000 groups. The first large rerun took 160.974 and 60.959 seconds. Its incremental save timer was invalid and was fixed before the tabulated run. Compared to 157.719 and 60.040 seconds, the second rerun was 1.9% and 0.5% slower. Index growth of about 14% accompanies the folder and member indexes. Grouping and path enumeration dominate warm scans. Avoided redundant metadata reads, reduced buffer allocations for small files, and skipped rewriting unchanged cache entries. No isolated attribution or general speedup is established. Other development tasks ran concurrently. These page timings cover Rust and SQLite, excluding Flutter.

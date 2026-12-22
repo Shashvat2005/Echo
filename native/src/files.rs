@@ -194,7 +194,10 @@ fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entry> {
 pub fn inspect(path: &str) -> Result<Entry> {
     let m = fs::symlink_metadata(path)?;
     ensure!(m.is_file() && !invalid(&m, true), "Unavailable file");
-    details(path, &m, None)
+    inspected(path, &m)
+}
+pub fn inspected(path: &str, m: &Metadata) -> Result<Entry> {
+    details(path, m, None)
 }
 pub fn open(path: &str) -> Result<File> {
     let mut o = fs::OpenOptions::new();
@@ -223,7 +226,12 @@ pub fn checked(path: &str, stamp: &str) -> Result<File> {
 pub fn digest(path: &str, stamp: &str, partial: bool) -> Result<String> {
     let mut f = checked(path, stamp)?;
     let mut h = blake3::Hasher::new();
-    let mut buf = vec![0; 256 * 1024];
+    let len = if partial {
+        16384
+    } else {
+        f.metadata()?.len().clamp(1, 262144) as usize
+    };
+    let mut buf = vec![0; len];
     if partial {
         for pos in [SeekFrom::Start(0), SeekFrom::End(-16384)] {
             f.seek(pos)?;
@@ -267,14 +275,21 @@ pub fn equal(a: &Entry, b: &Entry, expected: Option<&str>) -> Result<()> {
     if let Some(want) = expected {
         ensure!(hash.finalize().to_hex().as_str() == want, "Hash changed");
     }
-    for e in [b, a] {
-        safe_path(Path::new(&e.path))?;
-        ensure!(
-            inspect(&e.path)?.stamp == e.stamp,
-            "Changed during comparison"
-        );
+    // A pause may last indefinitely. Always wait before binding both paths again.
+    loop {
+        check()?;
+        for e in [b, a] {
+            safe_path(Path::new(&e.path))?;
+            ensure!(
+                inspect(&e.path)?.stamp == e.stamp,
+                "Changed during comparison"
+            );
+        }
+        if !PAUSE.load(Relaxed) {
+            ensure!(!CANCEL.load(Relaxed), "Cancelled");
+            return Ok(());
+        }
     }
-    check()
 }
 
 pub fn compare(q: &Value) -> Result<Value> {
@@ -329,4 +344,32 @@ pub fn compare(q: &Value) -> Result<Value> {
     Ok(
         json!({"identical":identical,"sameObject":same,"aSize":a.size,"bSize":b.size,"compared":compared}),
     )
+}
+
+/// Match the same device identity used during indexing even when the chosen
+/// folder is several levels below the volume's mount point.
+pub fn volume(path: &str) -> Result<Value> {
+    let root = fs::canonicalize(path)?;
+    safe_path(&root)?;
+    ensure!(root.is_dir(), "Choose a folder on the preferred drive");
+    #[cfg(unix)]
+    let id = {
+        use std::os::unix::fs::MetadataExt;
+        root.metadata()?.dev()
+    };
+    #[cfg(windows)]
+    let id = {
+        use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+        use windows_sys::Win32::Storage::FileSystem::*;
+        let handle = fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(root)?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        info.dwVolumeSerialNumber
+    };
+    Ok(json!({"volume":id.to_string()}))
 }

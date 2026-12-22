@@ -229,7 +229,11 @@ pub fn preview(db: &Connection, id: i64) -> Result<Value> {
             Ok((r.get(0)?, r.get(1)?))
         })?;
     let file = files::checked(&path, &stamp)?;
-    if files::category(&path) == "Images" {
+    let category = files::category(&path);
+    if matches!(category, "Music" | "Videos") {
+        return media::preview(&path, &stamp, category == "Videos");
+    }
+    if category == "Images" {
         let (img, w, h) = decode(&path, &stamp)?;
         let mut cursor = Cursor::new(Vec::new());
         img.thumbnail(1024, 1024)

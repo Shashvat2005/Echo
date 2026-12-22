@@ -22,6 +22,74 @@ struct Merge {
 }
 static MERGE: Mutex<Option<Merge>> = Mutex::new(None);
 
+// SQLite owns a private temporary file for the active preview. Do not send
+// an unbounded vector of paths through the JSON bridge on every page change.
+struct Preview {
+    token: u64,
+    db: String,
+    rows: Connection,
+    merging: bool,
+    counts: BTreeMap<String, usize>,
+}
+static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
+impl Preview {
+    fn new(q: &Value) -> Result<Self> {
+        let rows = Connection::open("")?;
+        rows.execute_batch("PRAGMA cache_size=-4096; CREATE TABLE preview(kind TEXT,a TEXT,b TEXT);CREATE INDEX by_kind ON preview(kind); BEGIN")?;
+        Ok(Self {
+            token: safety::token(),
+            db: string(q, "db")?.to_owned(),
+            rows,
+            merging: q["cmd"] == "mergePlan",
+            counts: BTreeMap::new(),
+        })
+    }
+    fn push(&mut self, kind: &str, a: &str, b: &str) -> Result<()> {
+        check()?;
+        self.rows
+            .prepare_cached("INSERT INTO preview VALUES(?,?,?)")?
+            .execute([kind, a, b])?;
+        for key in [kind, "All"] {
+            *self.counts.entry(key.into()).or_default() += 1;
+        }
+        Ok(())
+    }
+    fn page(&self, filter: &str, offset: i64) -> Result<Value> {
+        ensure!(offset >= 0, "Invalid preview offset");
+        let query = if filter == "All" {
+            "SELECT kind,a,b FROM preview ORDER BY rowid LIMIT 200 OFFSET ?2"
+        } else {
+            "SELECT kind,a,b FROM preview WHERE kind=?1 ORDER BY rowid LIMIT 200 OFFSET ?2"
+        };
+        let rows = store::collect(
+            &self.rows,
+            query,
+            rusqlite::params![filter, offset],
+            |row| {
+                let (kind, a, b): (String, String, String) =
+                    (row.get(0)?, row.get(1)?, row.get(2)?);
+                Ok(if self.merging {
+                    json!({"path":a,"other":b,"action":kind})
+                } else {
+                    json!({"left":a,"right":b})
+                })
+            },
+        )?;
+        Ok(
+            json!({"preview":self.token,"counts":self.counts,"count":self.counts.get("All").copied().unwrap_or(0),"rows":rows}),
+        )
+    }
+    fn publish(self, extra: Value) -> Result<Value> {
+        self.rows.execute_batch("COMMIT")?;
+        let mut out = self.page("All", 0)?;
+        out.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        *PREVIEW.lock().unwrap() = Some(self);
+        Ok(out)
+    }
+}
+
 fn contents(root: &Path) -> Result<Vec<(Entry, String)>> {
     let mut entries = vec![];
     for d in WalkDir::new(root)
@@ -58,6 +126,18 @@ fn directory(p: &str) -> Result<PathBuf> {
     Ok(root)
 }
 pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
+    if q["cmd"] == "folderPage" {
+        let guard = PREVIEW.lock().unwrap();
+        let preview = guard
+            .as_ref()
+            .filter(|p| q["db"] == p.db && q["preview"] == p.token)
+            .ok_or_else(|| anyhow::anyhow!("This preview expired. Compare the folders again."))?;
+        return preview.page(
+            q["filter"].as_str().unwrap_or("All"),
+            q["offset"].as_i64().unwrap_or_default(),
+        );
+    }
+    *PREVIEW.lock().unwrap() = None;
     if q["cmd"] == "merge" {
         return apply(db, q);
     }
@@ -78,7 +158,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
     for (e, h) in b {
         matches.entry(h).or_default().push(e);
     }
-    let mut rows = vec![];
+    let mut rows = Preview::new(q)?;
     if q["cmd"] == "compare" {
         let mut shared = 0usize;
         for (e, h) in a {
@@ -86,10 +166,18 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             if other.is_some() {
                 shared += 1;
             }
-            rows.push(json!({"left":e.path,"right":other.map(|o|o.path).unwrap_or_default()}));
+            rows.push(
+                if other.is_some() {
+                    "Shared"
+                } else {
+                    "Source only"
+                },
+                &e.path,
+                &other.map(|o| o.path).unwrap_or_default(),
+            )?;
         }
         for e in matches.into_values().flatten() {
-            rows.push(json!({"left":"","right":e.path}))
+            rows.push("Destination only", "", &e.path)?;
         }
         let kind = if shared == l && l == r {
             "Identical contents"
@@ -105,8 +193,8 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
         } else {
             100.0 * shared as f64 / (l + r - shared) as f64
         };
-        return Ok(
-            json!({"shared":shared,"leftCount":l,"rightCount":r,"kind":kind,"percent":percent,"rows":rows}),
+        return rows.publish(
+            json!({"shared":shared,"leftCount":l,"rightCount":r,"kind":kind,"percent":percent}),
         );
     }
     let mut items = vec![];
@@ -117,13 +205,19 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             if e.identity != other.identity {
                 equal(&e, other, Some(&h))?;
             }
-            rows.push(json!({"path":e.path,"other":other.path,"action":"Skip identical"}));
+            rows.push("Skip identical", &e.path, &other.path)?;
             continue;
         }
         let base = right.join(Path::new(&e.path).strip_prefix(&left)?);
         let mut to = base.clone();
         let mut i = 1;
+        let mut skip = false;
         while to.try_exists()? || !used.insert(to.to_string_lossy().to_lowercase()) {
+            check()?;
+            if q["skipConflicts"] == true {
+                skip = true;
+                break;
+            }
             i += 1;
             let ext = base
                 .extension()
@@ -134,9 +228,17 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
                 base.file_stem().unwrap().to_string_lossy()
             ));
         }
+        if skip {
+            rows.push("Skip conflict", &e.path, &to.to_string_lossy())?;
+            continue;
+        }
         ensure!(!protected(&to), "Protected destination");
         safety::allow_write(db, &to)?;
-        rows.push(json!({"path":e.path,"other":to,"action":if i==1{"Copy"}else{"Keep both"}}));
+        rows.push(
+            if i == 1 { "Copy" } else { "Keep both" },
+            &e.path,
+            &to.to_string_lossy(),
+        )?;
         items.push(CopyItem {
             source: e,
             hash: h,
@@ -150,7 +252,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
         root: right,
         items,
     });
-    Ok(json!({"rows":rows,"token":token}))
+    rows.publish(json!({"token":token}))
 }
 fn copy(root: &Path, item: &CopyItem) -> Result<()> {
     let mut src = checked(&item.source.path, &item.source.stamp)?;

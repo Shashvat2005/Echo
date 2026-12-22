@@ -29,6 +29,11 @@ struct Progress {
     done: u64,
     total: u64,
     hits: u64,
+    duplicate_files: Option<u64>,
+    redundant: Option<u64>,
+    #[serde(skip)]
+    sample: Option<(Instant, u64)>,
+    read_per_second: u64,
     #[serde(skip)]
     start: Option<Instant>,
 }
@@ -40,7 +45,17 @@ fn progress() -> std::sync::MutexGuard<'static, Progress> {
     PROGRESS.lock().unwrap_or_else(|e| e.into_inner())
 }
 fn status() -> Value {
-    let p = progress();
+    let mut p = progress();
+    let now = Instant::now();
+    if let Some((time, read)) = p.sample {
+        let interval = now.duration_since(time).as_secs_f64();
+        if interval >= 0.45 {
+            p.read_per_second = ((p.read - read) as f64 / interval) as u64;
+            p.sample = Some((now, p.read));
+        }
+    } else {
+        p.sample = Some((now, p.read));
+    }
     let mut out = json!(&*p);
     out["elapsed"] = json!(p.start.map_or(0, |i| i.elapsed().as_millis()));
     out["paused"] = json!(PAUSE.load(Relaxed));
@@ -59,6 +74,8 @@ fn stage(name: &str, n: u64) {
     p.phase = name.into();
     p.total = n;
     p.done = 0;
+    p.sample = Some((Instant::now(), p.read));
+    p.read_per_second = 0;
     p.path.clear();
 }
 fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
@@ -103,13 +120,14 @@ pub fn request(q: Value) -> Result<Value> {
         "media" => media::list(&db, id, &q),
         "preview" => similarity::preview(&db, id),
         "folderMatches" => discovery::list(&mut db, id, &q),
+        "volume" => files::volume(string(&q, "path")?),
         "compareFiles" => files::compare(&q),
         "groups" => store::groups(&db, id, &q),
         "members" => store::members(&db, id, &q),
         "overview" => store::overview(&db, id),
         "plan" => safety::plan(&db, id, &q),
         "confirm" => safety::confirm(&db, &q, safety::trash),
-        "compare" | "mergePlan" | "merge" => folders::handle(&db, &q),
+        "compare" | "mergePlan" | "merge" | "folderPage" => folders::handle(&db, &q),
         "similar" => similarity::list(&db, id, &q),
         "library" | "preference" | "profile" | "clear" | "init" | "history" | "issues" => {
             store::library(&db, cmd, &q)

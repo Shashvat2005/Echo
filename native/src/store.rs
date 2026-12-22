@@ -167,10 +167,10 @@ pub fn overview(db: &Connection, id: i64) -> Result<Value> {
 }
 pub fn file_json(r: &Row) -> rusqlite::Result<Value> {
     Ok(
-        json!({"id":r.get::<_,i64>(0)?,"path":r.get::<_,String>(1)?,"modified":r.get::<_,i64>(2)?,"allocated":r.get::<_,i64>(3)?,"links":r.get::<_,i64>(4)?,"category":r.get::<_,String>(5)?,"size":r.get::<_,i64>(6)?,"width":r.get::<_,Option<i64>>(7)?,"height":r.get::<_,Option<i64>>(8)?}),
+        json!({"id":r.get::<_,i64>(0)?,"path":r.get::<_,String>(1)?,"modified":r.get::<_,i64>(2)?,"allocated":r.get::<_,i64>(3)?,"links":r.get::<_,i64>(4)?,"category":r.get::<_,String>(5)?,"size":r.get::<_,i64>(6)?,"width":r.get::<_,Option<i64>>(7)?,"height":r.get::<_,Option<i64>>(8)?,"volume":r.get::<_,String>(9)?.split(':').next()}),
     )
 }
-pub const FIELDS: &str = "id,path,modified,allocated,links,category,size,width,height";
+pub const FIELDS: &str = "id,path,modified,allocated,links,category,size,width,height,identity";
 pub fn groups(db: &Connection, id: i64, q: &Value) -> Result<Value> {
     let cat = q["category"].as_str().unwrap_or("");
     let term = q["term"].as_str().unwrap_or("").to_lowercase();

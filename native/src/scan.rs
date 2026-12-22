@@ -162,7 +162,8 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
             if !d.file_type().is_file() {
                 continue;
             }
-            let size = meta?.len();
+            let meta = meta?;
+            let size = meta.len();
             if size < o.min
                 || (o.max > 0 && size > o.max)
                 || (!o.extensions.is_empty()
@@ -175,7 +176,7 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
             {
                 continue;
             }
-            let e = match inspect(path) {
+            let e = match inspected(path, &meta) {
                 Ok(e) => e,
                 Err(e) => {
                     issue(db, id, path, &e.to_string())?;
@@ -188,7 +189,7 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
                 let mut stats = progress();
                 stats.files += 1;
                 stats.bytes += e.size;
-                if stats.files.is_multiple_of(128) {
+                if stats.files == 1 || stats.files.is_multiple_of(128) {
                     stats.path = path.to_owned();
                 }
                 if stats.files.is_multiple_of(2048) {
@@ -207,6 +208,7 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(o.workers.clamp(1, 8))
         .build()?;
+    stage("Checking index", 0);
     db.execute("UPDATE files AS f SET (partial,hash,fp,width,height)=(SELECT partial,hash,fp,width,height FROM cache WHERE path=f.path AND stamp=f.stamp) WHERE scan=?",[id])?;
     progress().hits = db.query_row(
         "SELECT count(*) FROM files WHERE scan=? AND hash IS NOT NULL",
@@ -228,6 +230,16 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
     };
     db.execute(&format!("INSERT INTO groups(scan,hash,scope,name,size,copies,waste) SELECT scan,hash,{scope},min(path),size,count(*),size*(count(*)-1) FROM files WHERE scan=? AND hash IS NOT NULL GROUP BY hash,{scope} HAVING {having}"),[id])?;
     db.execute(&format!("UPDATE files SET gid=(SELECT id FROM groups g WHERE g.scan=files.scan AND g.hash=files.hash AND g.scope={scope}) WHERE scan=? AND hash IS NOT NULL"),[id])?;
+    let counts: (i64, i64) = db.query_row(
+        "SELECT coalesce(sum(copies-1),0),coalesce(sum(waste),0) FROM groups WHERE scan=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    {
+        let mut stats = progress();
+        stats.duplicate_files = Some(counts.0 as u64);
+        stats.redundant = Some(counts.1 as u64);
+    }
     if o.media {
         media::index(db, id, o.threshold.min(16))?;
     }
@@ -235,7 +247,10 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
         similarity::index(db, id, o.threshold.min(16))?;
     }
     check()?;
-    db.execute("INSERT OR REPLACE INTO cache SELECT path,stamp,partial,hash,fp,width,height FROM files WHERE scan=? AND (partial IS NOT NULL OR hash IS NOT NULL OR fp IS NOT NULL)",[id])?;
+    stage("Saving index", 0);
+    db.execute("INSERT INTO cache SELECT path,stamp,partial,hash,fp,width,height FROM files WHERE scan=? AND (partial IS NOT NULL OR hash IS NOT NULL OR fp IS NOT NULL)
+      ON CONFLICT(path) DO UPDATE SET stamp=excluded.stamp,partial=excluded.partial,hash=excluded.hash,fp=excluded.fp,width=excluded.width,height=excluded.height
+      WHERE cache.stamp IS NOT excluded.stamp OR cache.partial IS NOT excluded.partial OR cache.hash IS NOT excluded.hash OR cache.fp IS NOT excluded.fp OR cache.width IS NOT excluded.width OR cache.height IS NOT excluded.height",[id])?;
     check()
 }
 fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadPool) -> Result<()> {

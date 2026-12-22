@@ -46,10 +46,18 @@ pub fn allow_write(db: &Connection, path: &Path) -> Result<()> {
         .optional()?;
     if let Some(raw) = raw {
         let roots: Vec<String> = serde_json::from_str(&raw)?;
-        let lower = path.to_string_lossy().to_lowercase();
+        let key = |p: &Path| {
+            let s = p.to_string_lossy().to_lowercase();
+            #[cfg(windows)]
+            let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned();
+            std::path::PathBuf::from(s)
+        };
+        let lower = key(path);
         for root in roots {
             ensure!(
-                !Path::new(&lower).starts_with(root.to_lowercase()),
+                !lower.starts_with(key(Path::new(&root)))
+                    && !std::fs::canonicalize(&root)
+                        .is_ok_and(|resolved| lower.starts_with(key(&resolved))),
                 "This folder is protected in Preferences"
             );
         }
@@ -175,6 +183,9 @@ pub fn confirm(db: &Connection, q: &Value, recycle: impl Fn(&str) -> Result<()>)
         progress().path = path.clone();
         if journal(db, "Recycle", path, &a.keeper.path, || {
             allow_write(db, Path::new(path))?;
+            // Pin both objects across verification and handoff to the OS.
+            let _keeper = checked(&a.keeper.path, &a.keeper.stamp)?;
+            let _target = checked(path, &a.target.stamp)?;
             equal(&a.target, &a.keeper, Some(&a.hash))?;
             recycle(path)
         })? {
@@ -185,11 +196,17 @@ pub fn confirm(db: &Connection, q: &Value, recycle: impl Fn(&str) -> Result<()>)
 }
 #[cfg(target_os = "macos")]
 pub fn trash(path: &str) -> Result<()> {
+    trash_location(path).map(|_| ())
+}
+#[cfg(target_os = "macos")]
+pub(super) fn trash_location(path: &str) -> Result<Option<String>> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let mut moved = None;
     let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false);
     NSFileManager::defaultManager()
-        .trashItemAtURL_resultingItemURL_error(&url, None)
-        .map_err(|e| anyhow::anyhow!("{e}"))
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut moved))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(moved.and_then(|url| url.path()).map(|p| p.to_string()))
 }
 #[cfg(windows)]
 pub fn trash(path: &str) -> Result<()> {

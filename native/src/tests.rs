@@ -213,6 +213,19 @@ fn media_samples() -> Result<()> {
     assert_eq!(result["stats"]["skipped"], 0, "{issues}");
     let media = send(db, json!({"cmd":"media","id":1}));
     assert_eq!(media["rows"].as_array().unwrap().len(), 2);
+    for row in media["rows"].as_array().unwrap() {
+        let frame = send(db, json!({"cmd":"preview","id":row["firstId"]}));
+        assert!(frame["seconds"].as_f64().unwrap() >= 1.9);
+        if row["category"] == "Videos" {
+            use base64::{Engine, engine::general_purpose::STANDARD};
+            assert_eq!(frame["width"], 96);
+            assert_eq!(frame["height"], 64);
+            let raw = STANDARD.decode(frame["image"].as_str().unwrap())?;
+            assert!(image::load_from_memory(&raw)?.width() <= 384);
+        } else {
+            assert!(frame["sampleRate"].is_string());
+        }
+    }
     Ok(())
 }
 #[test]
@@ -424,5 +437,139 @@ fn apple_heic_preview_from_generated_pixels() -> Result<()> {
     assert_eq!(preview["width"], 128);
     assert_eq!(preview["height"], 96);
     assert!(preview["image"].as_str().unwrap().len() > 100);
+    Ok(())
+}
+
+/// Explicitly opt in on a local desktop. Only the unique file made below is
+/// passed to the native adapter. Never enumerate the user's Trash or empty it.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+#[ignore = "moves one disposable Echo fixture into the OS bin"]
+fn native_recycle_fixture() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempfile::Builder::new().prefix("echo-recycle-").tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let root = t.path().join("generated");
+    fs::create_dir(&root)?;
+    let tag = t.path().file_name().unwrap().to_str().unwrap();
+    let root = fs::canonicalize(root)?;
+    let files = ["changed", "fixture", "cancelled", "keeper"]
+        .map(|name| root.join(format!("{tag}-{name}.txt")));
+    let data = format!("Echo disposable native verification {tag}");
+    for file in &files {
+        fs::write(file, &data)?;
+    }
+    scan(db, json!([root]));
+    let g = groups(db, 1);
+    let targets: Vec<_> = files[..3]
+        .iter()
+        .map(|path| {
+            g[0]["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["path"] == path.to_str().unwrap())
+                .unwrap()["id"]
+                .clone()
+        })
+        .collect();
+    let plan = send(db, json!({"cmd":"plan","id":1,"selected":targets}));
+    fs::write(&files[0], "changed since preview")?;
+    let c = store::open(db)?;
+    let result = safety::confirm(
+        &c,
+        &json!({"token":plan["token"],"confirmed":true,"db":db}),
+        |path| {
+            ensure!(
+                std::path::Path::new(path) == files[1],
+                "Refusing unexpected path"
+            );
+            ensure!(
+                fs::read_to_string(path)? == data,
+                "Unexpected fixture contents"
+            );
+            #[cfg(target_os = "macos")]
+            {
+                let dest = safety::trash_location(path)?
+                    .ok_or_else(|| anyhow::anyhow!("No Trash destination URL"))?;
+                let dest = std::path::Path::new(&dest);
+                ensure!(
+                    dest.file_name() == files[1].file_name()
+                        && dest.components().any(|part| matches!(
+                            part.as_os_str().to_str(),
+                            Some(".Trash" | ".Trashes")
+                        )),
+                    "Unexpected Trash URL"
+                );
+                println!(
+                    "Foundation returned Trash URL for {}",
+                    dest.file_name().unwrap().to_string_lossy()
+                );
+                match fs::read_to_string(dest) {
+                    Ok(text) => {
+                        ensure!(text == data, "Trash contents changed");
+                        println!("Verified contents at returned URL");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                        println!("OS denied reading the returned URL")
+                    }
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            #[cfg(windows)]
+            safety::trash(path)?;
+            request(json!({"cmd":"cancel"}))?;
+            Ok(())
+        },
+    )?;
+    CANCEL.store(false, Relaxed);
+    println!("Native batch {result}");
+    let rows = send(db, json!({"cmd":"history"}));
+    for row in rows["rows"].as_array().unwrap() {
+        println!("{}", row["state"]);
+    }
+    assert_eq!(result["completed"], 1);
+    assert_eq!(result["remaining"], 2);
+    assert!(!files[1].try_exists()?);
+    assert_eq!(fs::read_to_string(&files[0])?, "changed since preview");
+    for path in &files[2..] {
+        assert_eq!(fs::read_to_string(path)?, data);
+    }
+    assert_eq!(rows["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(rows["rows"][0]["state"], "Complete");
+    assert!(
+        rows["rows"][1]["state"]
+            .as_str()
+            .unwrap()
+            .contains("changed")
+    );
+    Ok(())
+}
+
+#[test]
+fn volume_and_unavailable_locations() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = tempdir()?;
+    let db = temp.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let a = temp.path().join("source");
+    let b = temp.path().join("empty");
+    let missing = temp.path().join("unmounted");
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    fs::write(a.join("new.txt"), "data")?;
+    fs::write(a.join("old.txt"), "data")?;
+    let scan = scan(db, json!([a, missing]));
+    assert_eq!(scan["stats"]["skipped"], 1);
+    assert_eq!(scan["stats"]["duplicate_files"], 1);
+    assert_eq!(scan["stats"]["redundant"], 4);
+    let volume = send(db, json!({"cmd":"volume","path":a}));
+    assert!(volume["volume"].is_string());
+    assert_eq!(volume["volume"], groups(db, 1)[0]["files"][0]["volume"]);
+    assert!(request(json!({"cmd":"volume","db":db,"path":missing})).is_err());
+    let empty = send(db, json!({"cmd":"scan","options":{"roots":[b]}}));
+    assert_eq!(empty["stats"]["files"], 0);
+    assert_eq!(empty["groups"], 0);
     Ok(())
 }
