@@ -1,19 +1,35 @@
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'design.dart';
 
-class ScanHome extends StatelessWidget {
+class ScanHome extends StatefulWidget {
   const ScanHome({
     super.key,
     required this.options,
     required this.onChanged,
     required this.onScan,
     required this.onSave,
+    this.recent = const [],
+    this.onReuse,
   });
   final Map<String, dynamic> options;
   final ValueChanged<Map<String, dynamic>> onChanged;
   final VoidCallback onScan, onSave;
-  void update(String key, dynamic value) => onChanged({...options, key: value});
+  final List<Map<String, dynamic>> recent;
+  final ValueChanged<Map<String, dynamic>>? onReuse;
+  @override
+  State<ScanHome> createState() => _ScanHomeState();
+}
+
+class _ScanHomeState extends State<ScanHome> {
+  bool dragging = false;
+  String? dropMessage;
+  Map<String, dynamic> get options => widget.options;
+  void update(String key, dynamic value) =>
+      widget.onChanged({...options, key: value});
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -53,69 +69,142 @@ class ScanHome extends StatelessWidget {
                       .toList(),
           ),
         );
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 940),
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 992),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            32,
+            MediaQuery.sizeOf(context).height < 650 ? 24 : 38,
+            32,
+            32,
+          ),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 'Find duplicate files',
                 style: theme.textTheme.headlineMedium?.copyWith(
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 25,
                 ),
               ),
               const SizedBox(height: 8),
               Text(
-                'Choose folders to compare. Echo scans them locally and leaves your files in place.',
+                'Compare folders and drives on this computer. Scanning leaves every file in place.',
                 style: theme.textTheme.bodyLarge?.copyWith(
                   color: theme.colorScheme.onSurfaceVariant,
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 26),
               DropTarget(
-                onDragDone: (details) {
-                  final paths = details.files.map((f) => f.path);
-                  update('roots', {...roots, ...paths}.toList());
+                onDragEntered: (_) => setState(() => dragging = true),
+                onDragExited: (_) => setState(() => dragging = false),
+                onDragDone: (details) async {
+                  final paths = <String>[];
+                  var rejected = 0;
+                  for (final file in details.files) {
+                    if (await FileSystemEntity.isDirectory(file.path)) {
+                      paths.add(file.path);
+                    } else {
+                      rejected++;
+                    }
+                  }
+                  if (!mounted) return;
+                  setState(() {
+                    dragging = false;
+                    dropMessage = rejected > 0
+                        ? 'Only folders can be added. $rejected item(s) skipped.'
+                        : null;
+                  });
+                  if (paths.isNotEmpty) {
+                    update(
+                      'roots',
+                      {
+                        ...List<String>.from(options['roots'] ?? []),
+                        ...paths,
+                      }.toList(),
+                    );
+                  }
                 },
-                child: InkWell(
-                  onTap: addFolder,
-                  borderRadius: BorderRadius.circular(18),
-                  child: Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: theme.colorScheme.outlineVariant,
+                child: AnimatedContainer(
+                  duration: EchoDesign.motion(context),
+                  curve: Curves.easeOutCubic,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 20,
+                    vertical: roots.isEmpty ? 26 : 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: dragging
+                        ? theme.colorScheme.primaryContainer
+                        : theme.colorScheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: dragging
+                          ? theme.colorScheme.primary
+                          : theme.colorScheme.outlineVariant,
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      CustomPaint(
+                        size: Size(
+                          roots.isEmpty ? 106 : 70,
+                          roots.isEmpty ? 84 : 56,
+                        ),
+                        painter: _FolderArt(theme.colorScheme),
                       ),
-                    ),
-                    child: Column(
-                      children: [
-                        CustomPaint(
-                          size: const Size(88, 68),
-                          painter: _FolderArt(theme.colorScheme.primary),
+                      const SizedBox(width: 20),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              dragging
+                                  ? 'Release to add'
+                                  : roots.isEmpty
+                                  ? 'Drop folders here'
+                                  : 'Add another location',
+                              style: theme.textTheme.titleLarge,
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              roots.isEmpty
+                                  ? 'Select one folder, or compare several at once.'
+                                  : "${roots.length} ${roots.length == 1 ? 'location' : 'locations'} selected",
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Drop folders here',
-                          style: theme.textTheme.titleMedium,
+                      ),
+                      const SizedBox(width: 12),
+                      if (roots.isEmpty)
+                        FilledButton.icon(
+                          onPressed: addFolder,
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Choose folder'),
+                        )
+                      else
+                        OutlinedButton.icon(
+                          onPressed: addFolder,
+                          icon: const Icon(Icons.add_rounded),
+                          label: const Text('Add folder'),
                         ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'or click to choose a folder',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
+                    ],
                   ),
                 ),
               ),
+              if (dropMessage != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    dropMessage!,
+                    style: TextStyle(color: theme.colorScheme.error),
+                  ),
+                ),
               if (roots.isNotEmpty) ...[
                 const SizedBox(height: 16),
                 ...roots.map(
@@ -126,6 +215,13 @@ class ScanHome extends StatelessWidget {
                       color: theme.colorScheme.primary,
                     ),
                     title: Text(
+                      path
+                              .split(Platform.pathSeparator)
+                              .where((part) => part.isNotEmpty)
+                              .lastOrNull ??
+                          path,
+                    ),
+                    subtitle: Text(
                       path,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
@@ -144,8 +240,21 @@ class ScanHome extends StatelessWidget {
               const SizedBox(height: 12),
               ExpansionTile(
                 tilePadding: EdgeInsets.zero,
-                title: const Text('Scan settings'),
-                subtitle: const Text('Fine-tune what Echo looks for'),
+                leading: Icon(
+                  Icons.tune_rounded,
+                  color: theme.colorScheme.primary,
+                ),
+                title: Text(
+                  'Scan settings',
+                  style: theme.textTheme.titleMedium,
+                ),
+                subtitle: Text(
+                  '${options['recursive'] == true ? 'Subfolders included' : 'Selected folders only'} · ${options['hidden'] == true ? 'Hidden files included' : 'Hidden files excluded'} · ${options['scope'] == 'across'
+                      ? 'Across folders'
+                      : options['scope'] == 'within'
+                      ? 'Within folders'
+                      : 'Compare everywhere'}',
+                ),
                 children: [
                   toggle('Include subfolders', 'recursive'),
                   toggle('Include hidden files', 'hidden'),
@@ -242,23 +351,82 @@ class ScanHome extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 10),
+              const Divider(),
+              const SizedBox(height: 18),
               Wrap(
                 spacing: 12,
                 runSpacing: 8,
                 children: [
                   FilledButton.icon(
-                    onPressed: roots.isEmpty ? null : onScan,
+                    onPressed: roots.isEmpty ? null : widget.onScan,
                     icon: const Icon(Icons.search),
                     label: const Text('Start scan'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: onSave,
+                    onPressed: widget.onSave,
                     icon: const Icon(Icons.bookmark_border),
                     label: const Text('Save settings'),
                   ),
                 ],
               ),
+              if (widget.recent.isNotEmpty) ...[
+                const SizedBox(height: 36),
+                Text('Recent scans', style: theme.textTheme.titleMedium),
+                const SizedBox(height: 8),
+                for (final scan in widget.recent.take(5))
+                  Builder(
+                    builder: (context) {
+                      final opts = scan['options'];
+                      final paths = opts is Map
+                          ? (opts['roots'] as List? ?? const [])
+                          : const [];
+                      final stats = scan['stats'];
+                      final created = scan['created'];
+                      final date = created is num
+                          ? DateTime.fromMillisecondsSinceEpoch(
+                              created.toInt() * 1000,
+                            ).toLocal()
+                          : null;
+                      return ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          Icons.history,
+                          color: theme.colorScheme.primary,
+                        ),
+                        title: Text(
+                          paths.isEmpty
+                              ? 'Scan'
+                              : paths
+                                    .map(
+                                      (p) =>
+                                          '$p'
+                                              .split(Platform.pathSeparator)
+                                              .where((e) => e.isNotEmpty)
+                                              .lastOrNull ??
+                                          '$p',
+                                    )
+                                    .join(', '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          '${paths.join(' · ')}${date == null ? '' : ' · ${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}'} · ${scan['state'] ?? ''}${stats is Map && stats['files'] != null ? ' · ${stats['files']} files' : ''}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        trailing: widget.onReuse != null && opts is Map
+                            ? TextButton(
+                                onPressed: () => widget.onReuse!(
+                                  Map<String, dynamic>.from(opts),
+                                ),
+                                child: const Text('Reuse'),
+                              )
+                            : null,
+                      );
+                    },
+                  ),
+              ],
             ],
           ),
         ),
@@ -268,37 +436,80 @@ class ScanHome extends StatelessWidget {
 }
 
 class _FolderArt extends CustomPainter {
-  _FolderArt(this.color);
-  final Color color;
+  _FolderArt(this.colors);
+  final ColorScheme colors;
   @override
   void paint(Canvas canvas, Size size) {
-    final p = Paint()
-      ..color = color
+    canvas.save();
+    canvas.scale(size.width / 106, size.height / 84);
+    final dark = colors.brightness == Brightness.dark;
+    final back = Path()
+      ..moveTo(8, 21)
+      ..quadraticBezierTo(8, 13, 16, 13)
+      ..lineTo(38, 13)
+      ..cubicTo(44, 13, 46, 22, 52, 22)
+      ..lineTo(87, 22)
+      ..quadraticBezierTo(95, 22, 95, 30)
+      ..lineTo(95, 68)
+      ..lineTo(8, 68)
+      ..close();
+    canvas.drawPath(
+      back,
+      Paint()..color = dark ? const Color(0xff42796f) : const Color(0xff9ddbd1),
+    );
+    for (final (index, x) in [13.0, 18.0].indexed) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, 26.0 + index * 4, 76, 37),
+          const Radius.circular(5),
+        ),
+        Paint()
+          ..color = index == 0
+              ? const Color(0xfff7fdfb)
+              : const Color(0xffc4ecdf),
+      );
+    }
+    final cover = Path()
+      ..moveTo(8, 32)
+      ..lineTo(25, 32)
+      ..cubicTo(32, 32, 35, 38, 42, 38)
+      ..lineTo(94, 38)
+      ..quadraticBezierTo(101, 38, 100, 45)
+      ..lineTo(97, 68)
+      ..quadraticBezierTo(96, 75, 88, 75)
+      ..lineTo(16, 75)
+      ..quadraticBezierTo(8, 75, 7, 68)
+      ..lineTo(3, 39)
+      ..quadraticBezierTo(2, 32, 8, 32)
+      ..close();
+    final paint = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xff0eaa90), Color(0xff006855)],
+      ).createShader(cover.getBounds());
+    canvas.drawPath(cover, paint);
+    final line = Paint()
+      ..color = const Color(0xffd7fff6)
+      ..strokeWidth = 2.3
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final folder = Path()
-      ..moveTo(12, 25)
-      ..lineTo(12, 52)
-      ..quadraticBezierTo(12, 57, 17, 57)
-      ..lineTo(68, 57)
-      ..quadraticBezierTo(73, 57, 73, 52)
-      ..lineTo(73, 29)
-      ..quadraticBezierTo(73, 25, 68, 25)
-      ..lineTo(40, 25)
-      ..lineTo(34, 19)
-      ..lineTo(17, 19)
-      ..quadraticBezierTo(12, 19, 12, 25);
-    canvas.drawPath(folder, p);
-    canvas.drawArc(const Rect.fromLTWH(36, 30, 14, 14), -1.2, 2.4, false, p);
-    canvas.drawArc(const Rect.fromLTWH(32, 26, 22, 22), -1.2, 2.4, false, p);
-    canvas.drawCircle(const Offset(43, 37), 2, p);
+      ..strokeCap = StrokeCap.round;
+    for (final r in [7.0, 12.0]) {
+      canvas.drawArc(
+        Rect.fromCircle(center: const Offset(52, 56), radius: r),
+        .38,
+        5.52,
+        false,
+        line,
+      );
+    }
+    canvas.drawLine(const Offset(51, 56), const Offset(59, 56), line);
+    canvas.restore();
   }
 
   @override
   bool shouldRepaint(covariant _FolderArt oldDelegate) =>
-      oldDelegate.color != color;
+      oldDelegate.colors != colors;
 }
 
 class ScanProgress extends StatelessWidget {
@@ -317,8 +528,10 @@ class ScanProgress extends StatelessWidget {
     final t = Theme.of(context);
     final total = (status['total'] as num?) ?? 0;
     final done = (status['done'] as num?) ?? 0;
-    final scanning = operation == 'scan';
+    final scanning = operation == 'scan' || operation == 'scheduled';
     final title = switch (operation) {
+      'folderPage' => 'Loading comparison',
+      'scheduled' => 'Scheduled scan',
       'merge' => 'Copying files',
       'confirm' => 'Verifying selected copies',
       'mergePlan' => 'Preparing merge preview',
@@ -331,88 +544,168 @@ class ScanProgress extends StatelessWidget {
     };
     final paused = status['paused'] == true;
     final cancelled = status['cancelled'] == true;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(28),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 800),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                cancelled
-                    ? 'Stopping…'
-                    : paused
-                    ? 'Paused'
-                    : title,
-                style: t.textTheme.headlineMedium,
+    final phase = '${status['phase'] ?? 'Preparing'}';
+    final elapsed = ((status['elapsed'] as num?) ?? 0) ~/ 1000;
+    final speed = (status['read_per_second'] as num?) ?? 0;
+    final duplicateFiles = status['duplicate_files'];
+    final redundant = status['redundant'];
+    final stage = switch (phase) {
+      'Preparing' || 'Reading folders' => 0,
+      'Checking index' || 'Checking file samples' || 'Hashing files' => 1,
+      'Grouping matches' ||
+      'Comparing photographs' ||
+      'Sampling video and audio' => 2,
+      'Saving index' => 3,
+      _ => 0,
+    };
+    String bytes(num n) => n >= 1073741824
+        ? '${(n / 1073741824).toStringAsFixed(1)} GiB'
+        : n >= 1048576
+        ? '${(n / 1048576).toStringAsFixed(1)} MiB'
+        : n >= 1024
+        ? '${(n / 1024).toStringAsFixed(1)} KiB'
+        : '$n B';
+    Widget metric(String label, String value) => SizedBox(
+      width: 114,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            label,
+            style: t.textTheme.bodyMedium?.copyWith(
+              color: t.colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(value, style: t.textTheme.titleMedium),
+        ],
+      ),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 872),
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              cancelled
+                  ? 'Stopping…'
+                  : paused
+                  ? 'Paused'
+                  : title,
+              style: t.textTheme.headlineMedium?.copyWith(
+                fontSize: 25,
+                fontWeight: FontWeight.bold,
               ),
-              const SizedBox(height: 12),
-              Text(
-                '${status['phase'] ?? 'Preparing'}',
-                style: t.textTheme.titleMedium,
-              ),
-              const SizedBox(height: 24),
-              LinearProgressIndicator(
-                value: total > 0 ? (done / total).clamp(0.0, 1.0) : null,
-              ),
-              const SizedBox(height: 12),
-              Text(total > 0 ? '$done of $total' : 'Working…'),
-              const SizedBox(height: 20),
-              Text(
-                '${status['path'] ?? ''}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: t.textTheme.bodyMedium?.copyWith(
-                  color: t.colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 24),
-              Wrap(
-                spacing: 28,
-                runSpacing: 16,
+            ),
+            const SizedBox(height: 20),
+            if (scanning) ...[
+              Row(
                 children: [
-                  for (final item in [
-                    ('Files', 'files'),
-                    ('Bytes indexed', 'bytes'),
-                    ('Bytes read', 'read'),
-                    ('Skipped', 'skipped'),
-                  ])
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          '${status[item.$2] ?? 0}',
-                          style: t.textTheme.titleLarge,
+                  for (final (i, label) in [
+                    'Discover',
+                    'Check files',
+                    'Match',
+                    'Save',
+                  ].indexed)
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              label,
+                              style: t.textTheme.labelLarge?.copyWith(
+                                color: i <= stage
+                                    ? t.colorScheme.primary
+                                    : t.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            AnimatedContainer(
+                              duration: EchoDesign.motion(context),
+                              height: 4,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(3),
+                                color: i <= stage
+                                    ? t.colorScheme.primary
+                                    : t.colorScheme.surfaceContainerHighest,
+                              ),
+                            ),
+                          ],
                         ),
-                        Text(item.$1, style: t.textTheme.bodySmall),
-                      ],
+                      ),
                     ),
                 ],
               ),
               const SizedBox(height: 24),
-              Text('Elapsed: ${((status['elapsed'] as num?) ?? 0) ~/ 1000}s'),
-              Text(
-                '${(((status['read'] ?? 0) as num) / 1048576 / (((status['elapsed'] ?? 0) as num).clamp(1, double.infinity) / 1000)).toStringAsFixed(1)} MiB/s read',
+            ],
+            Text(phase, style: t.textTheme.titleMedium),
+            const SizedBox(height: 10),
+            if (total > 0)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(
+                  value: total > 0 ? (done / total).clamp(0.0, 1.0) : 0,
+                  minHeight: 6,
+                ),
               ),
-              const SizedBox(height: 24),
-              Wrap(
-                spacing: 12,
-                children: [
-                  OutlinedButton.icon(
-                    onPressed: cancelled ? null : onPause,
-                    icon: Icon(paused ? Icons.play_arrow : Icons.pause),
-                    label: Text(paused ? 'Resume' : 'Pause'),
-                  ),
-                  TextButton(
-                    onPressed: cancelled ? null : onCancel,
-                    child: Text(scanning ? 'Stop scan' : 'Stop'),
-                  ),
-                ],
+            const SizedBox(height: 8),
+            if (total > 0) Text('$done of $total'),
+            if ((status['path'] ?? '').toString().isNotEmpty) ...[
+              const SizedBox(height: 20),
+              Text('Current location', style: t.textTheme.labelLarge),
+              const SizedBox(height: 4),
+              SelectableText(
+                '${status['path']}',
+                style: t.textTheme.bodyMedium?.copyWith(
+                  color: t.colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
-          ),
+            const SizedBox(height: 24),
+            Wrap(
+              spacing: 18,
+              runSpacing: 20,
+              children: [
+                metric(
+                  scanning ? 'Files discovered' : 'Files',
+                  '${status['files'] ?? 0}',
+                ),
+                if (scanning) metric('Skipped', '${status['skipped'] ?? 0}'),
+                metric('Elapsed', '${elapsed}s'),
+                metric('Read speed', '${bytes(speed)}/s'),
+                if (scanning)
+                  metric(
+                    'Duplicate files',
+                    duplicateFiles == null ? 'Pending' : '$duplicateFiles',
+                  ),
+                if (scanning)
+                  metric(
+                    'Redundant space',
+                    redundant is num ? bytes(redundant) : 'Pending',
+                  ),
+              ],
+            ),
+            const SizedBox(height: 28),
+            Wrap(
+              spacing: 12,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: cancelled ? null : onPause,
+                  icon: Icon(paused ? Icons.play_arrow : Icons.pause),
+                  label: Text(paused ? 'Resume' : 'Pause'),
+                ),
+                TextButton(
+                  onPressed: cancelled ? null : onCancel,
+                  child: Text(scanning ? 'Stop scan' : 'Stop'),
+                ),
+              ],
+            ),
+          ],
         ),
       ),
     );

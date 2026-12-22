@@ -37,4 +37,58 @@ void main() {
     await tester.tap(find.text('Pause'));
     expect(paused, isTrue);
   });
+  testWidgets('recent scan can restore options', (tester) async {
+    Map<String, dynamic>? restored;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScanHome(
+            options: const {'roots': <String>[]},
+            onChanged: (_) {},
+            onScan: () {},
+            onSave: () {},
+            recent: const [
+              {
+                'options': {
+                  'roots': ['/fixture/photos'],
+                },
+                'state': 'complete',
+                'stats': {'files': 12},
+                'created': 1700000000,
+              },
+            ],
+            onReuse: (value) => restored = value,
+          ),
+        ),
+      ),
+    );
+    await tester.ensureVisible(find.text('Reuse'));
+    expect(find.textContaining('/fixture/photos'), findsOneWidget);
+    await tester.tap(find.text('Reuse'));
+    expect(restored!['roots'], ['/fixture/photos']);
+  });
+  testWidgets('progress uses live speed and leaves totals pending', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ScanProgress(
+            status: const {
+              'phase': 'Reading',
+              'files': 5,
+              'elapsed': 3000,
+              'read_per_second': 2048,
+            },
+            onPause: () {},
+            onCancel: () {},
+          ),
+        ),
+      ),
+    );
+    expect(find.text('2.0 KiB/s'), findsOneWidget);
+    expect(find.text('Pending'), findsNWidgets(2));
+    expect(find.text('3s'), findsOneWidget);
+    await tester.pumpAndSettle();
+  });
 }

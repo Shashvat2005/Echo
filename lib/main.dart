@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'compare.dart' show FolderCompare;
 import 'engine.dart';
+import 'design.dart';
 import 'file_compare.dart';
 import 'home.dart';
 import 'review.dart';
@@ -30,53 +31,12 @@ class Echo extends StatefulWidget {
 
 class _EchoState extends State<Echo> {
   ThemeMode mode = ThemeMode.system;
-  ThemeData design(Brightness brightness) {
-    final dark = brightness == Brightness.dark;
-    final colors = ColorScheme.fromSeed(
-      seedColor: const Color(0xff08766b),
-      brightness: brightness,
-      primary: dark ? const Color(0xff83dccb) : const Color(0xff006b60),
-      surface: dark ? const Color(0xff191e20) : const Color(0xfffdfefd),
-      surfaceContainerLow: dark
-          ? const Color(0xff202829)
-          : const Color(0xfff2f7f5),
-      outlineVariant: dark ? const Color(0xff374544) : const Color(0xffdae4e1),
-    );
-    return ThemeData(
-      colorScheme: colors,
-      visualDensity: VisualDensity.compact,
-      splashFactory: NoSplash.splashFactory,
-      dividerTheme: DividerThemeData(color: colors.outlineVariant, space: 1),
-      filledButtonTheme: FilledButtonThemeData(
-        style: FilledButton.styleFrom(
-          minimumSize: const Size(80, 45),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        ),
-      ),
-      outlinedButtonTheme: OutlinedButtonThemeData(
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(80, 45),
-          side: BorderSide(color: colors.outlineVariant),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9)),
-        ),
-      ),
-      listTileTheme: const ListTileThemeData(
-        dense: true,
-        minLeadingWidth: 20,
-        horizontalTitleGap: 10,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.all(Radius.circular(9)),
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Echo',
     debugShowCheckedModeBanner: false,
-    theme: design(Brightness.light),
-    darkTheme: design(Brightness.dark),
+    theme: EchoDesign.theme(Brightness.light),
+    darkTheme: EchoDesign.theme(Brightness.dark),
     themeMode: mode,
     home: Workspace(mode: mode, change: (v) => setState(() => mode = v)),
   );
@@ -92,7 +52,9 @@ class Workspace extends ConsumerStatefulWidget {
 
 class _WorkspaceState extends ConsumerState<Workspace> {
   String page = 'New scan';
-  Data options = {...defaultOptions}, library = {}, status = {};
+  Data options = {...defaultOptions}, library = {};
+  final status = ValueNotifier<Data>({});
+  String query = '';
   Data? result;
   String? busy;
   Data? folderPair;
@@ -115,6 +77,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   void dispose() {
     scheduler?.cancel();
     timer?.cancel();
+    status.dispose();
     super.dispose();
   }
 
@@ -207,10 +170,10 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     if (busy != null) throw StateError('An operation is already in progress');
     setState(() {
       busy = args['cmd'];
-      status = {};
+      status.value = {};
     });
     timer = Timer.periodic(const Duration(milliseconds: 200), (_) {
-      if (mounted) setState(() => status = invoke({'cmd': 'status'}));
+      if (mounted) status.value = invoke({'cmd': 'status'});
     });
     try {
       return await engine.call(args);
@@ -267,12 +230,30 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         });
         await completed(value);
       } else {
-        notify('Scan cancelled. You can start it again from History.');
+        notify(
+          'Scan stopped. Choose Reuse settings in History to start again.',
+        );
       }
       await refresh();
     } catch (e) {
-      notify(e.toString());
-      await refresh();
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Scan could not finish'),
+            content: Text(
+              '$e\n\nReconnect any missing drive, check folder permissions and choose the location again.',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Back to folders'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (mounted) await refresh();
     }
   }
 
@@ -364,19 +345,23 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       library['preferences']?['protected'] ?? [],
     );
 
-    return ListView(
-      padding: const EdgeInsets.all(28),
-      children: [
-        Text('Preferences', style: Theme.of(context).textTheme.headlineMedium),
-        const SizedBox(height: 24),
-        const Text('Appearance'),
+    bool matches(String keywords) =>
+        keywords.toLowerCase().contains(query.trim().toLowerCase());
+    final sections = <String, List<Widget>>{
+      'Appearance theme dark light system': [
+        Text('Appearance', style: Theme.of(context).textTheme.titleMedium),
         const SizedBox(height: 10),
         Align(
           alignment: Alignment.centerLeft,
           child: SegmentedButton<ThemeMode>(
             segments: [
               for (final t in ThemeMode.values)
-                ButtonSegment(value: t, label: Text(t.name)),
+                ButtonSegment(
+                  value: t,
+                  label: Text(
+                    '${t.name[0].toUpperCase()}${t.name.substring(1)}',
+                  ),
+                ),
             ],
             selected: {widget.mode},
             onSelectionChanged: (s) async {
@@ -393,8 +378,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             },
           ),
         ),
-        const SizedBox(height: 28),
-        const Divider(),
+      ],
+      'Protected folders safety lock prevent removal ${protected.join(' ')}': [
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Protected folders'),
@@ -445,7 +430,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
               },
             ),
           ),
-        const Divider(),
+      ],
+      'Scheduled scan automatic hourly daily weekly': [
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Scheduled scan'),
@@ -484,8 +470,9 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             ),
           ),
         ),
-        if (presets.isNotEmpty) ...[
-          const Divider(),
+      ],
+      if (presets.isNotEmpty)
+        'Selection presets rules ${presets.keys.join(' ')}': [
           const Text('Selection presets'),
           for (final name in presets.keys)
             ListTile(
@@ -501,6 +488,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
               ),
             ),
         ],
+      'Desktop notifications alerts': [
         SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           title: const Text('Desktop notifications'),
@@ -522,7 +510,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             }
           },
         ),
-        const Divider(),
+      ],
+      'Fingerprint cache clear storage index': [
         ListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Fingerprint cache'),
@@ -541,16 +530,75 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             child: const Text('Clear cache'),
           ),
         ),
-        const Divider(),
-        const SizedBox(height: 24),
-        const Text(
-          'All scans and reports stay on this computer. Links, system folders, managed libraries and offline placeholders are excluded. Review files before moving them to the system bin.',
-        ),
-        const SizedBox(height: 20),
-        SelectableText(engine.db),
-        const SizedBox(height: 36),
-        const Text('Echo   ·   0.2.1'),
       ],
+      'About Echo privacy database location local index storage': [
+        ExpansionTile(
+          tilePadding: EdgeInsets.zero,
+          title: const Text('Local data and privacy'),
+          subtitle: const Text('Echo 0.3.0  ·  Show index location'),
+          children: [
+            const Text(
+              'Scans stay on this computer. The index includes paths and fingerprints. Managed libraries, links and offline placeholders are excluded.',
+            ),
+            const SizedBox(height: 12),
+            SelectableText(engine.db),
+          ],
+        ),
+      ],
+    };
+    final visible = sections.entries.where((e) => matches(e.key));
+    return Align(
+      alignment: Alignment.topCenter,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: Padding(
+          padding: const EdgeInsets.all(EchoDesign.gutter),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Preferences',
+                      style: Theme.of(context).textTheme.headlineMedium,
+                    ),
+                  ),
+                  SizedBox(
+                    width: 252,
+                    child: TextField(
+                      onChanged: (v) => setState(() => query = v),
+                      decoration: const InputDecoration(
+                        hintText: 'Search preferences',
+                        prefixIcon: Icon(Icons.search_rounded, size: 18),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 22),
+              Expanded(
+                child: visible.isEmpty
+                    ? const EmptyView(
+                        Icons.search_off,
+                        'No matching preferences',
+                        'Try “folders”, “theme” or “schedule”.',
+                      )
+                    : ListView(
+                        key: ValueKey(query),
+                        children: [
+                          for (final section in visible) ...[
+                            ...section.value,
+                            const SizedBox(height: 12),
+                            const Divider(),
+                            const SizedBox(height: 12),
+                          ],
+                        ],
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -562,12 +610,22 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         Text('Profiles', style: Theme.of(context).textTheme.headlineMedium),
         const SizedBox(height: 18),
         if (items.isEmpty)
-          const Text(
-            'Use Save settings on the scan page to reuse folders, filters and resource preferences.',
+          EmptyView(
+            Icons.bookmarks_outlined,
+            'Save your first scan profile',
+            'Choose folders and filters in New scan, then use Save settings.',
+            action: OutlinedButton(
+              onPressed: () => setState(() => page = 'New scan'),
+              child: const Text('Choose folders'),
+            ),
           ),
         for (final item in items)
           ListTile(
-            leading: const Icon(Icons.bookmark_outline),
+            leading: Icon(
+              Icons.bookmark_outline,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            shape: const Border(bottom: BorderSide.none),
             title: Text(item['name']),
             subtitle: Text((item['options']['roots'] as List).join('  ·  ')),
             onTap: () => load(item['options']),
@@ -576,6 +634,29 @@ class _WorkspaceState extends ConsumerState<Workspace> {
               icon: const Icon(Icons.close),
               onPressed: () async {
                 try {
+                  if (await showDialog<bool>(
+                            context: context,
+                            builder: (ctx) => AlertDialog(
+                              title: const Text('Remove profile?'),
+                              content: Text(
+                                "${item['name']} and any attached schedule will be removed. Your files stay in place.",
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(ctx, false),
+                                  child: const Text('Cancel'),
+                                ),
+                                FilledButton(
+                                  onPressed: () => Navigator.pop(ctx, true),
+                                  child: const Text('Remove profile'),
+                                ),
+                              ],
+                            ),
+                          ) !=
+                          true ||
+                      !mounted) {
+                    return;
+                  }
                   final value = await engine.call({
                     'cmd': 'profile',
                     'name': item['name'],
@@ -598,6 +679,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       onChanged: (v) => setState(() => options = v),
       onScan: scan,
       onSave: save,
+      recent: (library['scans'] as List? ?? []).cast<Data>().take(3).toList(),
+      onReuse: load,
     ),
     'Review' => Review(
       key: ValueKey(result!['id']),
@@ -659,7 +742,9 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   @override
   Widget build(BuildContext context) {
     final c = Theme.of(context).colorScheme;
-    final compact = MediaQuery.sizeOf(context).width < 1000;
+    final compact =
+        MediaQuery.sizeOf(context).width < 980 ||
+        MediaQuery.textScalerOf(context).scale(14) > 18;
     final entries = [
       ('New scan', Icons.create_new_folder_outlined),
       if (result != null) ('Review', Icons.file_copy_outlined),
@@ -672,6 +757,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       if (busy == null) {
         setState(() {
           if (label != 'Compare') folderPair = null;
+          if (page != label) query = '';
           page = label;
         });
       }
@@ -692,102 +778,40 @@ class _WorkspaceState extends ConsumerState<Workspace> {
           autofocus: true,
           child: Stack(
             children: [
-              Row(
-                children: [
-                  Material(
-                    color: c.surfaceContainerLow,
-                    child: SizedBox(
-                      width: compact ? 66 : 179,
-                      child: ListView(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 24,
-                        ),
-                        children: [
-                          Row(
-                            mainAxisAlignment: compact
-                                ? MainAxisAlignment.center
-                                : MainAxisAlignment.start,
-                            children: [
-                              if (!compact) const SizedBox(width: 8),
-                              Image.asset(
-                                'assets/mark.png',
-                                width: 39,
-                                height: 39,
-                              ),
-                              if (!compact) ...[
-                                const SizedBox(width: 9),
-                                const Flexible(
-                                  child: Text(
-                                    'Echo',
-                                    maxLines: 1,
-                                    overflow: TextOverflow.fade,
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 23,
-                                      letterSpacing: -.7,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: 30),
-                          for (final (name, icon) in entries) ...[
-                            if (name == 'Preferences')
-                              const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 14),
-                                child: Divider(),
-                              ),
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 5),
-                              child: compact
-                                  ? IconButton(
-                                      tooltip: name,
-                                      isSelected: page == name,
-                                      style: IconButton.styleFrom(
-                                        backgroundColor: page == name
-                                            ? c.primaryContainer
-                                            : null,
-                                      ),
-                                      onPressed: () => go(name),
-                                      icon: Icon(icon),
-                                    )
-                                  : ListTile(
-                                      selected: page == name,
-                                      selectedTileColor: c.secondaryContainer,
-                                      leading: Icon(icon, size: 20),
-                                      title: Text(
-                                        name,
-                                        style: TextStyle(
-                                          fontWeight: page == name
-                                              ? FontWeight.w600
-                                              : FontWeight.w400,
-                                          fontSize: 14,
-                                        ),
-                                      ),
-                                      onTap: () => go(name),
-                                    ),
-                            ),
-                          ],
-                        ],
+              ExcludeFocus(
+                excluding: busy != null,
+                child: ExcludeSemantics(
+                  excluding: busy != null,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      NavigationPanel(
+                        compact: compact,
+                        entries: entries,
+                        page: page,
+                        go: go,
                       ),
-                    ),
+                      const VerticalDivider(width: 1),
+                      Expanded(
+                        child: startupError == null ? body() : recovery(),
+                      ),
+                    ],
                   ),
-                  const VerticalDivider(width: 1),
-                  Expanded(child: startupError == null ? body() : recovery()),
-                ],
+                ),
               ),
               if (busy != null)
                 Positioned.fill(
                   child: Material(
                     color: c.surface,
                     child: Center(
-                      child: ScanProgress(
-                        operation: busy!,
-                        status: status,
-                        onPause: () => invoke({'cmd': 'pause'}),
-                        onCancel: () => invoke({'cmd': 'cancel'}),
+                      child: ValueListenableBuilder<Data>(
+                        valueListenable: status,
+                        builder: (_, value, _) => ScanProgress(
+                          operation: busy!,
+                          status: value,
+                          onPause: () => invoke({'cmd': 'pause'}),
+                          onCancel: () => invoke({'cmd': 'cancel'}),
+                        ),
                       ),
                     ),
                   ),
@@ -816,7 +840,8 @@ class History extends StatefulWidget {
 }
 
 class _HistoryState extends State<History> {
-  bool operations = false;
+  bool operations = false, loading = true;
+  int request = 0;
   int offset = 0;
   List<Data> rows = [];
   @override
@@ -827,18 +852,22 @@ class _HistoryState extends State<History> {
 
   Future<void> fetch() async {
     final flag = operations;
+    final serial = ++request;
+    setState(() => loading = true);
     try {
       final data = await widget.engine.call({
         'cmd': flag ? 'history' : 'library',
         'offset': offset,
       });
-      if (mounted && flag == operations) {
+      if (mounted && serial == request) {
         setState(
           () => rows = (data[flag ? 'rows' : 'scans'] as List).cast<Data>(),
         );
       }
     } catch (e) {
       widget.notify('$e');
+    } finally {
+      if (mounted && serial == request) setState(() => loading = false);
     }
   }
 
@@ -866,9 +895,33 @@ class _HistoryState extends State<History> {
           },
         ),
         const SizedBox(height: 16),
+        if (operations)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: Text(
+              'To restore a recycled file, find its name in $bin and choose ${bin == 'Trash' ? 'Put Back' : 'Restore'}. Check both paths for interrupted operations.',
+            ),
+          ),
         Expanded(
-          child: rows.isEmpty
-              ? const Center(child: Text('No entries here yet.'))
+          child: loading
+              ? const Align(
+                  alignment: Alignment.topCenter,
+                  child: LinearProgressIndicator(),
+                )
+              : rows.isEmpty
+              ? EmptyView(
+                  Icons.history_rounded,
+                  offset > 0
+                      ? 'End of history'
+                      : operations
+                      ? 'No file operations yet'
+                      : 'No scans yet',
+                  offset > 0
+                      ? 'Go back to the previous page.'
+                      : operations
+                      ? 'Confirmed file moves and merge attempts appear here.'
+                      : 'Choose folders in New scan to start your first search.',
+                )
               : ListView.separated(
                   itemCount: rows.length,
                   separatorBuilder: (_, _) => const Divider(),
@@ -878,8 +931,13 @@ class _HistoryState extends State<History> {
                     if (operations) {
                       return ListTile(
                         title: Text("${v['kind']}  ·  ${v['state']}"),
+                        leading: Icon(
+                          v['state'] == 'Complete'
+                              ? Icons.check_circle_outline
+                              : Icons.warning_amber_rounded,
+                        ),
                         subtitle: SelectableText(
-                          "$date\n${v['path']}\n${v['other']}",
+                          "$date\n${v['path']}\n${v['kind'] == 'Recycle' ? 'Retained' : 'Destination'}   ${v['other']}",
                         ),
                       );
                     }
@@ -923,7 +981,7 @@ class _HistoryState extends State<History> {
         Row(
           children: [
             TextButton(
-              onPressed: offset == 0
+              onPressed: loading || offset == 0
                   ? null
                   : () {
                       offset -= 100;
@@ -932,7 +990,7 @@ class _HistoryState extends State<History> {
               child: const Text('Previous'),
             ),
             TextButton(
-              onPressed: rows.length < 100
+              onPressed: loading || rows.length < 100
                   ? null
                   : () {
                       offset += 100;
@@ -945,4 +1003,141 @@ class _HistoryState extends State<History> {
       ],
     ),
   );
+}
+
+class NavigationPanel extends StatelessWidget {
+  const NavigationPanel({
+    super.key,
+    required this.compact,
+    required this.entries,
+    required this.page,
+    required this.go,
+  });
+  final bool compact;
+  final List<(String, IconData)> entries;
+  final String page;
+  final ValueChanged<String> go;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final c = theme.colorScheme;
+    Widget item((String, IconData) entry) {
+      final (name, icon) = entry;
+      final selected = name == page;
+      final fg = selected ? c.primary : c.onSurface;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Semantics(
+          selected: selected,
+          button: true,
+          child: Tooltip(
+            message: compact ? name : '',
+            child: AnimatedContainer(
+              duration: EchoDesign.motion(context),
+              curve: Curves.easeOutCubic,
+              decoration: BoxDecoration(
+                color: selected ? c.primaryContainer : Colors.transparent,
+                borderRadius: EchoDesign.radius,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: () => go(name),
+                  borderRadius: EchoDesign.radius,
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: compact ? 0 : 12,
+                      vertical: 10,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: compact
+                          ? MainAxisAlignment.center
+                          : MainAxisAlignment.start,
+                      children: [
+                        Icon(
+                          icon,
+                          size: 19,
+                          color: selected ? fg : c.onSurfaceVariant,
+                        ),
+                        if (!compact) ...[
+                          const SizedBox(width: 11),
+                          Flexible(
+                            child: Text(
+                              name,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: fg,
+                                fontWeight: selected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Material(
+      color: c.surfaceContainerLow,
+      child: SizedBox(
+        width: compact ? 64 : 184,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(10, 20, 10, 12),
+          child: Column(
+            children: [
+              Row(
+                mainAxisAlignment: compact
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                children: [
+                  if (!compact) const SizedBox(width: 8),
+                  Image.asset(
+                    'assets/mark.png',
+                    width: 35,
+                    height: 35,
+                    excludeFromSemantics: true,
+                  ),
+                  if (!compact) ...[
+                    const SizedBox(width: 9),
+                    Text(
+                      'Echo',
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              const SizedBox(height: 25),
+              Expanded(
+                child: ListView(
+                  children: [
+                    for (final e in entries.take(entries.length - 1)) ...[
+                      if (e.$1 == 'History')
+                        const Padding(
+                          padding: EdgeInsets.symmetric(
+                            vertical: 13,
+                            horizontal: 9,
+                          ),
+                          child: Divider(),
+                        ),
+                      item(e),
+                    ],
+                  ],
+                ),
+              ),
+              item(entries.last),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }

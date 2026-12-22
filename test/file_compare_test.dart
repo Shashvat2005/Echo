@@ -43,7 +43,7 @@ void main() {
     await tester.tap(find.text('First file'));
     await tester.pumpAndSettle();
     expect(find.text('Identical contents'), findsNothing);
-    expect(find.text('First: /c'), findsOneWidget);
+    expect(find.text('/c'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

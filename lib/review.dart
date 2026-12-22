@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'engine.dart';
+import 'design.dart';
 import 'reports.dart';
 import 'selection.dart';
 
@@ -60,7 +61,10 @@ class _ReviewState extends State<Review> {
   Data? focus;
   Timer? search;
   bool loading = true, exporting = false;
-  double panel = 255;
+  double panel = 288;
+  String? failure;
+  final fileKeys = <int, GlobalKey>{};
+  final listFocus = FocusNode(debugLabel: 'Duplicate rows');
   final searchFocus = FocusNode();
   final searchBox = TextEditingController();
   final scroll = ScrollController();
@@ -74,6 +78,7 @@ class _ReviewState extends State<Review> {
   @override
   void dispose() {
     search?.cancel();
+    listFocus.dispose();
     searchFocus.dispose();
     searchBox.dispose();
     scroll.dispose();
@@ -85,6 +90,7 @@ class _ReviewState extends State<Review> {
     setState(() {
       offset = start;
       loading = true;
+      failure = null;
     });
     try {
       final dispatch = mode == 'Folders' ? widget.run : widget.engine.call;
@@ -106,6 +112,7 @@ class _ReviewState extends State<Review> {
       });
       if (!mounted || serial != requestId) return;
       setState(() {
+        fileKeys.clear();
         groups = (v[mode == 'Files' ? 'groups' : 'rows'] as List).cast<Data>();
         focus = mode == 'Files' && groups.isNotEmpty
             ? files(groups.first).first
@@ -113,9 +120,12 @@ class _ReviewState extends State<Review> {
       });
       if (scroll.hasClients) scroll.jumpTo(0);
     } catch (e) {
-      if (mounted) {
-        widget.notify('$e');
-        setState(() => groups = []);
+      if (mounted && serial == requestId) {
+        setState(() {
+          groups = [];
+          failure = e.toString();
+          focus = null;
+        });
       }
     } finally {
       if (mounted && serial == requestId) setState(() => loading = false);
@@ -154,7 +164,7 @@ class _ReviewState extends State<Review> {
       return;
     }
     String preference = '';
-    if (rule == 'Preferred folder') {
+    if (rule == 'Preferred folder' || rule == 'Preferred drive') {
       preference = await getDirectoryPath() ?? '';
       if (preference.isEmpty) return;
     }
@@ -177,10 +187,34 @@ class _ReviewState extends State<Review> {
     if (mounted) apply(Selection(rule, preference: preference));
   }
 
-  void apply(Selection choice) {
+  Future<void> apply(Selection choice) async {
+    final serial = requestId;
+    if (choice.rule == 'Preferred drive') {
+      try {
+        final disk = await widget.engine.call({
+          'cmd': 'volume',
+          'path': choice.preference,
+        });
+        if (!mounted || serial != requestId) return;
+        choice = Selection.fromJson({
+          ...choice.toJson(),
+          'preference': disk['volume'],
+        });
+      } catch (e) {
+        widget.notify(
+          'Reconnect the preferred drive and choose a folder again. $e',
+        );
+        return;
+      }
+    }
+    var skipped = 0;
     setState(() {
       for (final group in groups) {
         final members = files(group);
+        if (members.length != group['copies']) {
+          skipped++;
+          continue;
+        }
         final keep = choice.keep(members, widget.protected);
         final why = choice.eligible(keep, widget.protected)
             ? choice.rule
@@ -195,12 +229,17 @@ class _ReviewState extends State<Review> {
           } else if (key == keep['id']) {
             reasons[key] = 'Keep · $why';
           } else {
-            picked[key] = f;
+            picked[key] = {...f, 'group': group['id']};
             reasons[key] = "Selected · keep ${p.basename(keep['path'])} ($why)";
           }
         }
       }
     });
+    if (skipped > 0) {
+      widget.notify(
+        'Skipped $skipped groups with more than 100 copies. Review those groups manually.',
+      );
+    }
   }
 
   void toggle(Data group, Data f) {
@@ -209,10 +248,10 @@ class _ReviewState extends State<Review> {
       widget.notify('Protected copies stay in place.');
       return;
     }
-    if (!picked.containsKey(key) &&
-        files(
-          group,
-        ).every((m) => m['id'] == key || picked.containsKey(m['id']))) {
+    final count = group['id'] == null
+        ? files(group).where((m) => picked.containsKey(m['id'])).length
+        : picked.values.where((m) => m['group'] == group['id']).length;
+    if (!picked.containsKey(key) && count + 1 >= group['copies']) {
       widget.notify('Keep one file in every group.');
       return;
     }
@@ -221,7 +260,9 @@ class _ReviewState extends State<Review> {
       for (final m in files(group)) {
         reasons.remove(m['id']);
       }
-      if (picked.remove(key) == null) picked[key] = f;
+      if (picked.remove(key) == null) {
+        picked[key] = {...f, 'group': group['id']};
+      }
     });
   }
 
@@ -234,28 +275,72 @@ class _ReviewState extends State<Review> {
       });
       if (!mounted) return;
       final rows = plan['rows'] as List;
+      final estimate = picked.values.fold<int>(
+        0,
+        (n, f) => n + (f['allocated'] as int),
+      );
+      final survivors = rows.map((r) => r['other']).toSet().length;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: Text('Move ${rows.length} files to $bin?'),
+          title: Text(
+            "Move ${rows.length} ${rows.length == 1 ? 'file' : 'files'} to $bin?",
+          ),
           content: SizedBox(
-            width: 640,
-            height: 350,
+            width: 610,
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Text(
-                  'Echo will recheck both files and skip pairs that changed. Review each path and the copy that will stay.',
+                Text(
+                  '$survivors independent ${survivors == 1 ? "copy" : "copies"} to keep   ·   Up to ${space(estimate)} selected',
+                  style: Theme.of(ctx).textTheme.titleMedium,
                 ),
-                const SizedBox(height: 16),
-                Expanded(
+                const SizedBox(height: 6),
+                Text(
+                  'Echo checks both files byte for byte before each move. Changed files stay in place. Space may remain in use while files are in $bin.',
+                ),
+                const SizedBox(height: 18),
+                const Divider(),
+                Flexible(
                   child: ListView.separated(
+                    shrinkWrap: true,
                     itemCount: rows.length,
                     separatorBuilder: (_, _) => const Divider(),
                     itemBuilder: (_, i) => Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 10),
-                      child: SelectableText(
-                        "Move   ${rows[i]['path']}\nKeep    ${rows[i]['other']}",
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      child: Column(
+                        children: [
+                          for (final moving in [true, false])
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 9,
+                                horizontal: 10,
+                              ),
+                              color: moving
+                                  ? Theme.of(ctx).colorScheme.errorContainer
+                                  : Theme.of(ctx).colorScheme.primaryContainer,
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    child: SelectableText(
+                                      rows[i][moving ? 'path' : 'other'],
+                                      style: Theme.of(ctx).textTheme.bodyMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Destination(
+                                    moving ? bin : 'Keep',
+                                    moving: moving,
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
                       ),
                     ),
                   ),
@@ -270,6 +355,10 @@ class _ReviewState extends State<Review> {
             ),
             FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(ctx).colorScheme.error,
+                foregroundColor: Theme.of(ctx).colorScheme.onError,
+              ),
               child: Text('Move to $bin'),
             ),
           ],
@@ -281,9 +370,28 @@ class _ReviewState extends State<Review> {
         'token': plan['token'],
         'confirmed': true,
       });
-      widget.notify(
-        "${v['completed']} moved · ${v['remaining']} remaining. See History for details.",
-      );
+      if (!mounted) return;
+      if (v['remaining'] > 0) {
+        await showDialog<void>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Some files stayed in place'),
+            content: Text(
+              "${v['completed']} moved · ${v['remaining']} remaining. Check Cleanup & merges in History for attempted moves. Reconnect missing drives and scan again before retrying.",
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+            ],
+          ),
+        );
+      } else {
+        widget.notify(
+          "${v['completed']} moved to $bin. Restore from $bin if needed.",
+        );
+      }
       if (mounted) widget.onFinished();
     } catch (e) {
       widget.notify('$e');
@@ -342,7 +450,10 @@ class _ReviewState extends State<Review> {
                   : picked.containsKey(f['id'])
                   ? 'Selected manually'
                   : 'Keep this copy'),
-          style: TextStyle(fontWeight: FontWeight.w600, color: c.primary),
+          style: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: picked.containsKey(f['id']) ? c.error : c.primary,
+          ),
         ),
         const SizedBox(height: 12),
         Wrap(
@@ -440,6 +551,7 @@ class _ReviewState extends State<Review> {
           );
         }
         final selected = picked.containsKey(f['id']);
+        final protected = locked(f, widget.protected);
         return GestureDetector(
           onSecondaryTapUp: (d) async {
             final a = await showMenu<String>(
@@ -454,10 +566,21 @@ class _ReviewState extends State<Review> {
             );
             if (a != null) fileAction(a, f);
           },
+          key: fileKeys.putIfAbsent(f['id'], GlobalKey.new),
           child: ListTile(
+            shape: const RoundedRectangleBorder(),
+            textColor: c.onSurface,
+            selectedColor: c.onSurface,
             selected: focus?['id'] == f['id'],
-            selectedTileColor: c.secondaryContainer.withValues(alpha: .55),
+            tileColor: selected ? c.errorContainer.withValues(alpha: .4) : null,
+            selectedTileColor: selected
+                ? c.errorContainer
+                : c.secondaryContainer,
+            minVerticalPadding: 8,
             leading: Checkbox(
+              semanticLabel: 'Move ${f['path']} to $bin',
+              activeColor: c.error,
+              checkColor: c.onError,
               value: selected,
               onChanged: locked(f, widget.protected)
                   ? null
@@ -468,51 +591,228 @@ class _ReviewState extends State<Review> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
             ),
-            subtitle: Text(
-              p.dirname(f['path']),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
+            subtitle: Tooltip(
+              message: f['path'],
+              child: Text(
+                p.dirname(f['path']),
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  fontSize: 13,
+                  color: c.onSurfaceVariant,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
             ),
-            trailing: locked(f, widget.protected)
-                ? const Icon(Icons.lock_outline)
-                : null,
-            onTap: () => setState(() => focus = f),
+            trailing: Destination(
+              protected
+                  ? 'Protected'
+                  : selected
+                  ? bin
+                  : 'Keep',
+              moving: selected,
+              locked: protected,
+            ),
+            onTap: () {
+              listFocus.requestFocus();
+              setState(() => focus = f);
+            },
           ),
         );
       },
     );
   }
 
-  Widget distribution() => ListView(
-    padding: const EdgeInsets.all(24),
-    children: [
-      Text(
-        "${space(widget.summary['stats']['bytes'])} indexed",
-        style: Theme.of(context).textTheme.titleLarge,
-      ),
-      const SizedBox(height: 8),
-      Text(
-        "${widget.summary['stats']['hits']} cached hashes reused · ${space(widget.summary['stats']['read'])} read for hashing",
-      ),
-      const SizedBox(height: 20),
-      for (final t in widget.summary['types']) ...[
+  void switchMode(String label, {String? type}) {
+    search?.cancel();
+    ++requestId;
+    setState(() {
+      mode = label;
+      loading = false;
+      failure = null;
+      if (type != null) {
+        category = type;
+        term = '';
+        searchBox.clear();
+      }
+    });
+    if (label != 'Storage') fetch();
+  }
+
+  Widget distribution() {
+    final stats = widget.summary['stats'];
+    final t = Theme.of(context);
+    final total = stats['bytes'] as int;
+    final types = (widget.summary['types'] as List).cast<Data>();
+    return ListView(
+      padding: const EdgeInsets.all(24),
+      children: [
+        Text('${space(total)} indexed', style: t.textTheme.headlineSmall),
+        const SizedBox(height: 6),
         Text(
-          "${t['category']}   ·   ${space(t['bytes'])}   ·   ${t['count']} files   ·   ${t['copies']} in duplicate groups",
+          "${stats['hits']} cached hashes reused · ${space(stats['read'])} read for hashing",
+          style: t.textTheme.bodySmall,
         ),
-        const SizedBox(height: 8),
-        LinearProgressIndicator(
-          value:
-              t['bytes'] /
-              (widget.summary['stats']['bytes'] == 0
-                  ? 1
-                  : widget.summary['stats']['bytes']),
-          borderRadius: BorderRadius.circular(4),
-          minHeight: 8,
-        ),
-        const SizedBox(height: 22),
+        const SizedBox(height: 24),
+        if (types.isEmpty)
+          const EmptyView(
+            Icons.folder_open,
+            'No indexed files',
+            'Check your scan filters and any skipped locations.',
+          ),
+        for (final part in types) ...[
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 6,
+              vertical: 4,
+            ),
+            leading: Icon(
+              categoryIcon(part['category']),
+              color: t.colorScheme.primary,
+            ),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(part['category'], style: t.textTheme.titleMedium),
+                ),
+                Text(space(part['bytes']), style: t.textTheme.labelLarge),
+              ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 6),
+                LinearProgressIndicator(
+                  value: total == 0 ? 0 : part['bytes'] / total,
+                  minHeight: 6,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  "${part['count']} files · ${part['copies']} in duplicate groups",
+                ),
+              ],
+            ),
+            trailing: part['copies'] == 0
+                ? null
+                : const Icon(Icons.chevron_right_rounded),
+            onTap: part['copies'] == 0
+                ? null
+                : () => switchMode('Files', type: part['category']),
+          ),
+          const Divider(),
+        ],
       ],
-    ],
+    );
+  }
+
+  Widget empty() {
+    if (failure != null) {
+      return EmptyView(
+        Icons.warning_amber_rounded,
+        'Could not load this view',
+        failure!,
+        action: OutlinedButton(
+          onPressed: () => fetch(start: offset),
+          child: const Text('Try again'),
+        ),
+      );
+    }
+    if (offset > 0) {
+      return EmptyView(
+        Icons.last_page,
+        'End of results',
+        'Go back to see the previous page.',
+        action: TextButton(
+          onPressed: () =>
+              fetch(start: offset - (mode == 'Skipped' ? 100 : 30)),
+          child: const Text('Go back'),
+        ),
+      );
+    }
+    if (mode == 'Files' && (term.isNotEmpty || category.isNotEmpty)) {
+      return EmptyView(
+        Icons.search_off,
+        'No matching paths',
+        'Try a different file type or name.',
+        action: TextButton(
+          onPressed: () => switchMode('Files', type: ''),
+          child: const Text('Clear filters'),
+        ),
+      );
+    }
+    final skipped = widget.summary['stats']['skipped'] ?? 0;
+    if (widget.summary['stats']['files'] == 0) {
+      return EmptyView(
+        Icons.folder_open_outlined,
+        'No files indexed',
+        skipped > 0
+            ? 'Check Skipped for inaccessible paths.'
+            : 'The folders may be empty or excluded by your filters.',
+      );
+    }
+    return EmptyView(
+      Icons.check_circle_outline,
+      switch (mode) {
+        'Photos' => 'No similar photographs found',
+        'Folders' => 'No matching folders suggested',
+        'Media' => 'No similar media found',
+        'Skipped' => 'No skipped files',
+        _ => 'No exact duplicates found',
+      },
+      skipped > 0
+          ? 'Review Skipped for any files Echo could not read.'
+          : mode == 'Folders'
+          ? 'Use Compare for a full check of two folder trees.'
+          : 'You can start a new scan with different folders or settings.',
+    );
+  }
+
+  void step(int delta) {
+    if (mode != 'Files' || loading || groups.isEmpty || searchFocus.hasFocus) {
+      return;
+    }
+    final all = groups.expand(files).toList();
+    final i = (all.indexWhere((f) => f['id'] == focus?['id']) + delta).clamp(
+      0,
+      all.length - 1,
+    );
+    final next = all[i];
+    setState(() => focus = next);
+    final target = fileKeys[next['id']]?.currentContext;
+    if (target != null) {
+      Scrollable.ensureVisible(
+        target,
+        alignmentPolicy: delta > 0
+            ? ScrollPositionAlignmentPolicy.keepVisibleAtEnd
+            : ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      );
+    } else if (scroll.hasClients) {
+      scroll.jumpTo(
+        (scroll.offset + delta * 84).clamp(
+          0.0,
+          scroll.position.maxScrollExtent,
+        ),
+      );
+    }
+  }
+
+  Widget keyboardList() => CallbackShortcuts(
+    bindings: {
+      const SingleActivator(LogicalKeyboardKey.arrowDown): () => step(1),
+      const SingleActivator(LogicalKeyboardKey.arrowUp): () => step(-1),
+      const SingleActivator(LogicalKeyboardKey.space): () {
+        if (focus == null || loading) return;
+        for (final group in groups) {
+          if (files(group).any((f) => f['id'] == focus!['id'])) {
+            toggle(group, focus!);
+            break;
+          }
+        }
+      },
+    },
+    child: Focus(focusNode: listFocus, autofocus: true, child: matches()),
   );
+
   @override
   Widget build(BuildContext context) {
     final summary = widget.summary;
@@ -542,8 +842,8 @@ class _ReviewState extends State<Review> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      "${summary['groups']} duplicate groups",
-                      style: Theme.of(context).textTheme.titleLarge,
+                      "${summary['groups']} duplicate ${summary['groups'] == 1 ? 'group' : 'groups'}",
+                      style: Theme.of(context).textTheme.headlineSmall,
                     ),
                     Text(
                       "${stats['files']} files   ·   ${space(summary['redundant'])} redundant   ·   ${stats['skipped']} skipped",
@@ -552,6 +852,14 @@ class _ReviewState extends State<Review> {
                   ],
                 ),
               ),
+              if (!isFiles && picked.isNotEmpty)
+                TextButton.icon(
+                  onPressed: () => switchMode('Files'),
+                  icon: const Icon(Icons.checklist),
+                  label: Text(
+                    '${picked.length} selected · ${space(allocated)}',
+                  ),
+                ),
               PopupMenuButton<String>(
                 enabled: !exporting,
                 tooltip: 'Export all groups',
@@ -565,39 +873,38 @@ class _ReviewState extends State<Review> {
                 ],
                 child: Padding(
                   padding: const EdgeInsets.all(8),
-                  child: Text(exporting ? 'Exporting…' : 'Export ▾'),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.ios_share_rounded, size: 16),
+                      const SizedBox(width: 6),
+                      Text(exporting ? 'Exporting…' : 'Export'),
+                      const Icon(Icons.expand_more_rounded, size: 16),
+                    ],
+                  ),
                 ),
               ),
             ],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
           child: Row(
             children: [
-              for (final label in tabs)
-                TextButton(
-                  onPressed: () {
-                    search?.cancel();
-                    ++requestId;
-                    setState(() {
-                      mode = label;
-                      loading = false;
-                    });
-                    if (label != 'Storage') fetch();
-                  },
-                  child: Text(
-                    label,
-                    style: TextStyle(
-                      fontWeight: mode == label
-                          ? FontWeight.bold
-                          : FontWeight.normal,
-                      decoration: mode == label
-                          ? TextDecoration.underline
-                          : null,
-                    ),
+              Flexible(
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: [
+                      for (final label in tabs)
+                        ButtonSegment(value: label, label: Text(label)),
+                    ],
+                    selected: {mode},
+                    onSelectionChanged: (s) => switchMode(s.single),
                   ),
                 ),
+              ),
             ],
           ),
         ),
@@ -607,7 +914,7 @@ class _ReviewState extends State<Review> {
             child: Row(
               children: [
                 SizedBox(
-                  width: 145,
+                  width: 140,
                   child: DropdownButton<String>(
                     isExpanded: true,
                     value: category,
@@ -672,15 +979,12 @@ class _ReviewState extends State<Review> {
           child: mode == 'Storage'
               ? distribution()
               : loading
-              ? const Center(child: CircularProgressIndicator())
-              : groups.isEmpty
-              ? Center(
-                  child: Text(
-                    mode == 'Photos'
-                        ? 'No similar photographs found.'
-                        : 'No matches on this page.',
-                  ),
+              ? const Align(
+                  alignment: Alignment.topCenter,
+                  child: LinearProgressIndicator(),
                 )
+              : groups.isEmpty
+              ? empty()
               : isFiles
               ? LayoutBuilder(
                   builder: (ctx, size) {
@@ -690,7 +994,7 @@ class _ReviewState extends State<Review> {
                     );
                     return Row(
                       children: [
-                        Expanded(child: matches()),
+                        Expanded(child: keyboardList()),
                         MouseRegion(
                           cursor: SystemMouseCursors.resizeColumn,
                           child: GestureDetector(
@@ -704,7 +1008,14 @@ class _ReviewState extends State<Review> {
                         ),
                         SizedBox(
                           width: width.toDouble(),
-                          child: focus == null ? null : inspector(focus!),
+                          child: ColoredBox(
+                            color: Theme.of(
+                              context,
+                            ).colorScheme.surfaceContainerLow,
+                            child: focus == null
+                                ? const SizedBox()
+                                : inspector(focus!),
+                          ),
                         ),
                       ],
                     );
@@ -728,14 +1039,7 @@ class _ReviewState extends State<Review> {
                       );
                     }
                     if (mode == 'Media') {
-                      return ListTile(
-                        title: Text(
-                          "${pair['category']}  ·  ${pair['distance']} of 256 bits differ",
-                        ),
-                        subtitle: SelectableText(
-                          "${pair['ms1'] / 1000} s  ·  ${pair['a']}\n${pair['ms2'] / 1000} s  ·  ${pair['b']}",
-                        ),
-                      );
+                      return MediaPair(pair: pair, engine: widget.engine);
                     }
                     return mode == 'Skipped'
                         ? ListTile(
@@ -743,7 +1047,7 @@ class _ReviewState extends State<Review> {
                             subtitle: Text(pair['message']),
                           )
                         : PhotoPair(
-                            key: ValueKey(pair['b']['id']),
+                            key: ValueKey((pair['a']['id'], pair['b']['id'])),
                             pair: pair,
                             engine: widget.engine,
                           );
@@ -788,7 +1092,13 @@ class _ReviewState extends State<Review> {
                     ],
                     child: const Padding(
                       padding: EdgeInsets.all(8),
-                      child: Text('Select page ▾'),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text('Select page'),
+                          Icon(Icons.expand_more_rounded, size: 16),
+                        ],
+                      ),
                     ),
                   ),
                   if (picked.isNotEmpty)
@@ -836,7 +1146,9 @@ class _ReviewState extends State<Review> {
           const SingleActivator(LogicalKeyboardKey.keyF, meta: true),
           const SingleActivator(LogicalKeyboardKey.keyF, control: true),
         ])
-          key: () => searchFocus.requestFocus(),
+          key: () {
+            if (isFiles) searchFocus.requestFocus();
+          },
       },
       child: Focus(autofocus: true, child: content),
     );
@@ -849,10 +1161,12 @@ class FilePreview extends StatefulWidget {
     required this.engine,
     required this.file,
     this.controller,
+    this.height = 177,
   });
   final Engine engine;
   final Data file;
   final TransformationController? controller;
+  final double height;
   @override
   State<FilePreview> createState() => _FilePreviewState();
 }
@@ -869,7 +1183,14 @@ class _FilePreviewState extends State<FilePreview> {
       final value = snap.data;
       Widget content;
       if (snap.hasError) {
-        content = const Center(child: Text('Preview unavailable'));
+        content = Center(
+          child: Text(
+            ['Videos', 'Music'].contains(widget.file['category'])
+                ? 'Media preview unavailable. Check FFmpeg and the drive.'
+                : 'Preview unavailable. Check the drive or rescan changed files.',
+            textAlign: TextAlign.center,
+          ),
+        );
       } else if (value == null) {
         content = const Center(child: CircularProgressIndicator());
       } else if (value['image'] != null) {
@@ -878,13 +1199,15 @@ class _FilePreviewState extends State<FilePreview> {
           child: Image.memory(
             base64Decode(value['image']),
             fit: BoxFit.contain,
+            width: double.infinity,
+            height: double.infinity,
           ),
         );
       } else if (value['text'] != null) {
         content = SingleChildScrollView(
           child: SelectableText(
             value['text'],
-            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
           ),
         );
       } else {
@@ -898,7 +1221,24 @@ class _FilePreviewState extends State<FilePreview> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          SizedBox(height: 177, child: content),
+          if (value?['sampleRate'] == null)
+            Container(
+              height: widget.controller == null && value?['image'] == null
+                  ? 110
+                  : widget.height,
+              padding: value?['text'] != null
+                  ? const EdgeInsets.all(12)
+                  : EdgeInsets.zero,
+              color: value?['text'] != null
+                  ? Theme.of(context).colorScheme.surface
+                  : null,
+              child: content,
+            ),
+          if (value?['seconds'] != null)
+            Text(
+              "${(value!['seconds'] as num).toStringAsFixed(1)} s  ·  ${value['width'] == null ? "${value['sampleRate']} Hz" : "${value['width']} × ${value['height']}"}",
+              style: Theme.of(context).textTheme.labelLarge,
+            ),
           if (exif.isNotEmpty)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 8),
@@ -923,11 +1263,16 @@ class PhotoPair extends StatefulWidget {
 
 class _PhotoPairState extends State<PhotoPair> {
   final zoom = TransformationController();
+  void scale(double delta) {
+    final next = (zoom.value.getMaxScaleOnAxis() + delta).clamp(1.0, 2.5);
+    zoom.value = Matrix4.diagonal3Values(next, next, 1);
+  }
+
   int pixels(Data file) => file['width'] * file['height'];
   String recommendation(Data f) {
     final Data other =
         widget.pair[f['id'] == widget.pair['a']['id'] ? 'b' : 'a'];
-    if (pixels(f) > pixels(other)) return 'More pixels · inspect for detail';
+    if (pixels(f) > pixels(other)) return 'Inspect first · higher resolution';
     if (pixels(f) < pixels(other)) return 'Lower resolution';
     return 'Equal resolution';
   }
@@ -940,10 +1285,34 @@ class _PhotoPairState extends State<PhotoPair> {
 
   @override
   Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
     child: Column(
       children: [
-        Text("${widget.pair['distance']} of 64 fingerprint bits differ"),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                "${widget.pair['distance']} of 64 fingerprint bits differ",
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+            ),
+            const Text('Linked zoom'),
+            IconButton(
+              tooltip: 'Zoom both out',
+              onPressed: () => scale(-.5),
+              icon: const Icon(Icons.remove),
+            ),
+            IconButton(
+              tooltip: 'Zoom both in',
+              onPressed: () => scale(.5),
+              icon: const Icon(Icons.add),
+            ),
+            TextButton(
+              onPressed: () => zoom.value = Matrix4.identity(),
+              child: const Text('Reset'),
+            ),
+          ],
+        ),
         Row(
           children: [
             for (final f in [widget.pair['a'], widget.pair['b']])
@@ -951,11 +1320,21 @@ class _PhotoPairState extends State<PhotoPair> {
                 child: Padding(
                   padding: const EdgeInsets.all(10),
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Text(
+                        p.basename(f['path']),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      const SizedBox(height: 8),
                       FilePreview(
                         engine: widget.engine,
                         file: f,
                         controller: zoom,
+                        height: (MediaQuery.sizeOf(context).height * .43).clamp(
+                          210,
+                          540,
+                        ),
                       ),
                       Text(
                         "${f['width']} × ${f['height']}  ·  ${space(f['size'])}",
@@ -964,13 +1343,83 @@ class _PhotoPairState extends State<PhotoPair> {
                         recommendation(f),
                         style: Theme.of(context).textTheme.labelLarge,
                       ),
-                      SelectableText(f['path']),
+                      SelectableText(
+                        f['path'],
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
                     ],
                   ),
                 ),
               ),
           ],
         ),
+        const Divider(),
+      ],
+    ),
+  );
+}
+
+IconData categoryIcon(String category) => switch (category) {
+  'Images' => Icons.image_outlined,
+  'Music' => Icons.music_note_outlined,
+  'Videos' => Icons.movie_outlined,
+  'Archives' => Icons.inventory_2_outlined,
+  'Documents' => Icons.description_outlined,
+  _ => Icons.insert_drive_file_outlined,
+};
+
+class MediaPair extends StatelessWidget {
+  const MediaPair({super.key, required this.pair, required this.engine});
+  final Data pair;
+  final Engine engine;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 14),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          "${pair['category']}   ·   ${pair['distance']} of 256 fingerprint bits differ",
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            for (final (field, id, duration) in [
+              ('a', 'firstId', 'ms1'),
+              ('b', 'secondId', 'ms2'),
+            ])
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        p.basename(pair[field]),
+                        style: Theme.of(context).textTheme.labelLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      if (pair[id] != null && pair['category'] == 'Videos')
+                        FilePreview(
+                          key: ValueKey(pair[id]),
+                          engine: engine,
+                          file: {'id': pair[id], 'category': pair['category']},
+                        )
+                      else
+                        Text('${pair[duration] / 1000} s'),
+                      SelectableText(
+                        pair[field],
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
         const Divider(),
       ],
     ),

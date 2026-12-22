@@ -63,18 +63,23 @@ class _FileCompareState extends State<FileCompare> {
     Widget file(String label, String? path, bool first) => Expanded(
       child: OutlinedButton.icon(
         onPressed: busy ? null : () => choose(first),
-        icon: const Icon(Icons.insert_drive_file_outlined),
+        style: OutlinedButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          backgroundColor: theme.colorScheme.surfaceContainerLow,
+        ),
+        icon: const Icon(Icons.insert_drive_file_outlined, size: 22),
         label: Padding(
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(label),
+              const SizedBox(height: 3),
               Text(
                 path ?? 'Choose file',
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodySmall,
+                style: theme.textTheme.bodyMedium,
               ),
             ],
           ),
@@ -115,10 +120,6 @@ class _FileCompareState extends State<FileCompare> {
               file('Second file', right, false),
             ],
           ),
-          if (left != null)
-            SelectableText('First: $left', style: theme.textTheme.bodySmall),
-          if (right != null)
-            SelectableText('Second: $right', style: theme.textTheme.bodySmall),
           const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: busy || left == null || right == null ? null : compare,

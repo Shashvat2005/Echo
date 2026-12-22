@@ -10,6 +10,7 @@ const rules = [
   'Original name',
   'Highest resolution',
   'Preferred folder',
+  'Preferred drive',
   'Preferred extension',
 ];
 const scopes = ['Anywhere', 'Inside folder', 'Outside folder'];
@@ -73,6 +74,7 @@ class Selection {
             ? 1
             : 0,
       'Highest resolution' => -((f['width'] ?? 0) * (f['height'] ?? 0) as int),
+      'Preferred drive' => f['volume'] == preference ? 0 : 1,
       'Preferred folder' => within(preference, path) ? 0 : 1,
       'Preferred extension' =>
         p.extension(path).toLowerCase() ==
@@ -166,9 +168,11 @@ Future<(String, Selection)?> customSelection(
                     rule = s;
                     preference = '';
                   }),
-                  if (rule == 'Preferred folder')
+                  if (rule == 'Preferred folder' || rule == 'Preferred drive')
                     choose(
-                      'Choose preferred folder or drive',
+                      rule == 'Preferred drive'
+                          ? 'Choose a folder on the preferred drive'
+                          : 'Choose preferred folder',
                       preference,
                       (s) => preference = s,
                     ),
