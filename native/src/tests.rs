@@ -396,3 +396,33 @@ fn scheduled_runs_are_read_only_and_coalesce() -> Result<()> {
     assert_eq!(schedule::tick(&mut conn, due + 200000)?, json!({}));
     Ok(())
 }
+
+#[test]
+#[cfg(target_os = "macos")]
+fn apple_heic_preview_from_generated_pixels() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let p = t.path().join("pics");
+    fs::create_dir(&p)?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let source = t.path().join("input.png");
+    image::RgbImage::from_fn(128, 96, |x, y| image::Rgb([x as u8, y as u8, 200])).save(&source)?;
+    let out = std::process::Command::new("/usr/bin/sips")
+        .args(["-s", "format", "heic"])
+        .arg(&source)
+        .arg("--out")
+        .arg(p.join("one.heic"))
+        .output()?;
+    ensure!(out.status.success(), "HEIC fixture encoding failed");
+    let result = send(
+        db,
+        json!({"cmd":"scan","options":{"roots":[p],"images":true}}),
+    );
+    assert_eq!(result["stats"]["skipped"], 0);
+    let preview = send(db, json!({"cmd":"preview","id":1}));
+    assert_eq!(preview["width"], 128);
+    assert_eq!(preview["height"], 96);
+    assert!(preview["image"].as_str().unwrap().len() > 100);
+    Ok(())
+}

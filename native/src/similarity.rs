@@ -2,7 +2,46 @@ use super::*;
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits, imageops::FilterType};
 use rusqlite::{Connection, params};
 use std::{collections::BTreeMap, io::BufReader};
-fn decode(path: &str, stamp: &str) -> Result<DynamicImage> {
+#[cfg(target_os = "macos")]
+fn heic(path: &str, stamp: &str) -> Result<(DynamicImage, u32, u32)> {
+    use std::io::Read;
+    unsafe extern "C" {
+        fn echo_heic(
+            input: *const u8,
+            length: usize,
+            pixels: *mut u8,
+            capacity: usize,
+            dimensions: *mut u32,
+        ) -> i32;
+    }
+    let mut data = vec![];
+    files::checked(path, stamp)?
+        .take((96 << 20) + 1)
+        .read_to_end(&mut data)?;
+    ensure!(data.len() <= 96 << 20, "HEIC exceeds decode budget");
+    let mut rgba = vec![0u8; 1024 * 1024 * 4];
+    let mut dims = [0u32; 4];
+    // Both buffers outlive this call and ImageIO receives their exact lengths.
+    let ok = unsafe {
+        echo_heic(
+            data.as_ptr(),
+            data.len(),
+            rgba.as_mut_ptr(),
+            rgba.len(),
+            dims.as_mut_ptr(),
+        )
+    };
+    ensure!(ok == 1, "Cannot decode HEIC");
+    rgba.truncate(dims[0] as usize * dims[1] as usize * 4);
+    let img = image::RgbaImage::from_raw(dims[0], dims[1], rgba)
+        .ok_or_else(|| anyhow::anyhow!("Invalid thumbnail dimensions"))?;
+    Ok((DynamicImage::ImageRgba8(img), dims[2], dims[3]))
+}
+fn decode(path: &str, stamp: &str) -> Result<(DynamicImage, u32, u32)> {
+    #[cfg(target_os = "macos")]
+    if path.to_lowercase().ends_with(".heic") || path.to_lowercase().ends_with(".heif") {
+        return heic(path, stamp);
+    }
     let mut reader =
         ImageReader::new(BufReader::new(files::checked(path, stamp)?)).with_guessed_format()?;
     let mut limits = Limits::default();
@@ -16,10 +55,11 @@ fn decode(path: &str, stamp: &str) -> Result<DynamicImage> {
     let orientation = decoder.orientation()?;
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
-    Ok(img)
+    let (w, h) = (img.width(), img.height());
+    Ok((img, w, h))
 }
 fn fingerprint(path: &str, stamp: &str) -> Result<(i64, u32, u32)> {
-    let img = decode(path, stamp)?;
+    let (img, w, h) = decode(path, stamp)?;
     let pixels = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
     let mut bits = 0u64;
     for y in 0..8 {
@@ -28,7 +68,7 @@ fn fingerprint(path: &str, stamp: &str) -> Result<(i64, u32, u32)> {
         }
     }
     ensure!(files::inspect(path)?.stamp == stamp, "Image changed");
-    Ok((bits as i64, img.width(), img.height()))
+    Ok((bits as i64, w, h))
 }
 struct Node {
     fp: i64,
@@ -148,6 +188,39 @@ pub fn list(db: &Connection, id: i64, q: &Value) -> Result<Value> {
     Ok(json!({"rows":rows}))
 }
 
+fn metadata(input: std::fs::File) -> Vec<String> {
+    use exif::{In, Reader, Tag};
+    use std::io::Read;
+    let mut data = vec![];
+    if input.take(8 << 20).read_to_end(&mut data).is_err() {
+        return vec![];
+    }
+    let Ok(exif) = Reader::new().read_from_container(&mut std::io::Cursor::new(data)) else {
+        return vec![];
+    };
+    [
+        (Tag::Model, "Camera"),
+        (Tag::DateTimeOriginal, "Taken"),
+        (Tag::FNumber, "Aperture"),
+        (Tag::ExposureTime, "Exposure"),
+        (Tag::FocalLength, "Focal length"),
+        (Tag::PhotographicSensitivity, "ISO"),
+    ]
+    .into_iter()
+    .filter_map(|(tag, name)| {
+        let f = exif.get_field(tag, In::PRIMARY)?;
+        let value = f
+            .display_value()
+            .with_unit(&exif)
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(100)
+            .collect::<String>();
+        Some(format!("{name}  {value}"))
+    })
+    .collect()
+}
 pub fn preview(db: &Connection, id: i64) -> Result<Value> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::{Cursor, Read};
@@ -157,12 +230,17 @@ pub fn preview(db: &Connection, id: i64) -> Result<Value> {
         })?;
     let file = files::checked(&path, &stamp)?;
     if files::category(&path) == "Images" {
-        let img = decode(&path, &stamp)?;
+        let (img, w, h) = decode(&path, &stamp)?;
         let mut cursor = Cursor::new(Vec::new());
         img.thumbnail(1024, 1024)
             .write_to(&mut cursor, image::ImageFormat::Png)?;
+        let details = metadata(file);
+        ensure!(
+            files::inspect(&path)?.stamp == stamp,
+            "Image changed during preview"
+        );
         return Ok(
-            json!({"image":STANDARD.encode(cursor.into_inner()),"width":img.width(),"height":img.height()}),
+            json!({"image":STANDARD.encode(cursor.into_inner()),"width":w,"height":h,"exif":details}),
         );
     }
     let mut bytes = vec![];

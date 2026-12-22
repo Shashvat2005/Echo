@@ -69,6 +69,17 @@ class Fixture extends Engine {
             },
         ],
       },
+      'folderMatches' => {
+        'rows': [
+          {
+            'left': '/Example/Travel',
+            'right': '/Example/Archive',
+            'shared': 3,
+            'kind': 'Subset',
+            'percent': 75.0,
+          },
+        ],
+      },
       'preview' => {'text': 'Ferry leaves at 08:45'},
       'plan' => {
         'token': 1,
@@ -158,6 +169,23 @@ void main() {
       await tester.tap(find.text('Cancel'));
       await tester.pumpAndSettle();
       expect(fixture.log, isNot(contains('confirm')));
+      await tester.tap(find.text('Folders'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('75.0%'), findsOneWidget);
+      await tester.tap(find.text('Compare tree'));
+      await tester.pumpAndSettle();
+      expect(find.text('/Example/Travel'), findsWidgets);
+      expect(find.text('/Example/Archive'), findsWidgets);
+      expect(fixture.log, isNot(contains('merge')));
+      await tester.tap(find.text('Files'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose file'), findsNWidgets(2));
+      await tester.tap(find.byTooltip('Preferences'));
+      await tester.pumpAndSettle();
+      expect(find.text('Protected folders'), findsOneWidget);
+      expect(find.text('Scheduled scan'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
     },
   );
 }

@@ -19,6 +19,14 @@ jobs:
           channel: stable
       - if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - if: runner.os == 'Windows'
+        name: Use a generated test directory outside protected AppData
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "echo-fixtures"
+          New-Item -Type Directory -Force -Path $tmp | Out-Null
+          "TEMP=$tmp" >> $env:GITHUB_ENV
+          "TMP=$tmp" >> $env:GITHUB_ENV
       - run: cargo fmt --manifest-path native/Cargo.toml --check
       - run: cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
       - run: cargo test --locked --manifest-path native/Cargo.toml

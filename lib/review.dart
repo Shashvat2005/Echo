@@ -864,40 +864,53 @@ class _FilePreviewState extends State<FilePreview> {
     'id': widget.file['id'],
   });
   @override
-  Widget build(BuildContext context) => SizedBox(
-    height: 177,
-    child: FutureBuilder<Data>(
-      future: preview,
-      builder: (_, s) {
-        if (s.hasError) return const Center(child: Text('Preview unavailable'));
-        final value = s.data;
-        if (value == null) {
-          return const Center(child: CircularProgressIndicator());
-        }
-        if (value['image'] != null) {
-          return InteractiveViewer(
-            transformationController: widget.controller,
-            child: Image.memory(
-              base64Decode(value['image']),
-              fit: BoxFit.contain,
-            ),
-          );
-        }
-        if (value['text'] != null) {
-          return SingleChildScrollView(
-            child: SelectableText(
-              value['text'],
-              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
-            ),
-          );
-        }
-        return Icon(
+  Widget build(BuildContext context) => FutureBuilder<Data>(
+    future: preview,
+    builder: (_, snap) {
+      final value = snap.data;
+      Widget content;
+      if (snap.hasError) {
+        content = const Center(child: Text('Preview unavailable'));
+      } else if (value == null) {
+        content = const Center(child: CircularProgressIndicator());
+      } else if (value['image'] != null) {
+        content = InteractiveViewer(
+          transformationController: widget.controller,
+          child: Image.memory(
+            base64Decode(value['image']),
+            fit: BoxFit.contain,
+          ),
+        );
+      } else if (value['text'] != null) {
+        content = SingleChildScrollView(
+          child: SelectableText(
+            value['text'],
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+          ),
+        );
+      } else {
+        content = Icon(
           Icons.insert_drive_file_outlined,
           size: 68,
           color: Theme.of(context).colorScheme.primary,
         );
-      },
-    ),
+      }
+      final exif = (value?['exif'] as List? ?? []).cast<String>();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SizedBox(height: 177, child: content),
+          if (exif.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: SelectableText(
+                exif.join('\n'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+        ],
+      );
+    },
   );
 }
 
@@ -911,6 +924,15 @@ class PhotoPair extends StatefulWidget {
 
 class _PhotoPairState extends State<PhotoPair> {
   final zoom = TransformationController();
+  int pixels(Data file) => file['width'] * file['height'];
+  String recommendation(Data f) {
+    final Data other =
+        widget.pair[f['id'] == widget.pair['a']['id'] ? 'b' : 'a'];
+    if (pixels(f) > pixels(other)) return 'More pixels · inspect for detail';
+    if (pixels(f) < pixels(other)) return 'Lower resolution';
+    return 'Equal resolution';
+  }
+
   @override
   void dispose() {
     zoom.dispose();
@@ -938,6 +960,10 @@ class _PhotoPairState extends State<PhotoPair> {
                       ),
                       Text(
                         "${f['width']} × ${f['height']}  ·  ${space(f['size'])}",
+                      ),
+                      Text(
+                        recommendation(f),
+                        style: Theme.of(context).textTheme.labelLarge,
                       ),
                       SelectableText(f['path']),
                     ],

@@ -24,6 +24,24 @@ Future<void> main(List<String> args) async {
       env['PATH'] =
           '${local.resolve("cargo/bin").toFilePath()}:${Platform.environment["PATH"]}';
     }
+    if (!win) {
+      // Xcode's build phase resolves cc directly inside the toolchain. Make
+      // SDK headers and the minimum OS explicit for both native slices.
+      final sdk = await Process.run('/usr/bin/xcrun', [
+        '--sdk',
+        'macosx',
+        '--show-sdk-path',
+      ]);
+      if (sdk.exitCode != 0) {
+        throw StateError('Cannot resolve macOS SDK. ${sdk.stderr}');
+      }
+      final root = (sdk.stdout as String).trim();
+      env['SDKROOT'] = root;
+      env['MACOSX_DEPLOYMENT_TARGET'] = '12.0';
+      env['CC'] = '/usr/bin/clang';
+      env['CFLAGS'] = '-isysroot "$root"';
+      env['CC_SHELL_ESCAPED_FLAGS'] = '1';
+    }
     final result = await Process.run(
       'cargo',
       ['build', '--locked', '--release', '--lib', '--target', target],
@@ -49,6 +67,7 @@ Future<void> main(List<String> args) async {
     output.dependencies.addAll([
       native.resolve('Cargo.toml'),
       native.resolve('Cargo.lock'),
+      native.resolve('build.rs'),
       ...Directory.fromUri(
         native.resolve('src/'),
       ).listSync(recursive: true).whereType<File>().map((f) => f.uri),

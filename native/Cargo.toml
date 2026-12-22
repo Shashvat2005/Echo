@@ -16,6 +16,7 @@ walkdir = "3.1.1"
 
 tempfile = "3.27.0"
 base64 = "0.23.1"
+kamadak-exif = "0.6.2"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -26,3 +27,6 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32
 
 [target.'cfg(target_os="macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSFileManager", "NSURL", "NSString", "NSError"] }
+
+[build-dependencies]
+cc = "1.15.0"

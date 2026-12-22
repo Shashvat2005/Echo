@@ -530,7 +530,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         const SizedBox(height: 20),
         SelectableText(engine.db),
         const SizedBox(height: 36),
-        const Text('Echo   ·   0.1.0'),
+        const Text('Echo   ·   0.2.0'),
       ],
     );
   }
