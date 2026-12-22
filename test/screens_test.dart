@@ -262,7 +262,7 @@ void main() {
       await snap('profiles');
       await tap('History');
       await snap('history');
-      await tap('Cleanup & merges');
+      await tap('File operations');
       await snap('operations');
       await tap('Scans');
       await tap('Review');

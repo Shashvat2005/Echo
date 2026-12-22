@@ -119,7 +119,9 @@ pub(super) fn unchanged(tree: &Tree, rehash: bool) -> Result<()> {
     stage("Rechecking original files", tree.items.len() as u64);
     let fresh = inventory(&tree.root, tree.projects.clone(), true)?;
     ensure!(
-        fresh.identity == tree.identity && fresh.items.len() == tree.items.len(),
+        fresh.identity == tree.identity
+            && tree.root_stamp == fresh.root_stamp
+            && fresh.items.len() == tree.items.len(),
         "Source tree changed"
     );
     for (a, b) in tree.items.iter().zip(&fresh.items) {
@@ -249,6 +251,7 @@ pub(super) fn create(
     }
     writer.finish()?.sync_all()?;
     progress().archive_bytes = tmp.as_file().metadata()?.len();
+    let written = files::inspect(text(tmp.path())?)?;
     let (verified, _) = verify(tmp.path(), None, Some(&json))?;
     unchanged(tree, true)?;
     check()?;
@@ -264,7 +267,9 @@ pub(super) fn create(
             Some(tmp.as_file())
         )?
         .identity
-            == candidate.identity,
+            == candidate.identity
+            && candidate.stamp == written.stamp
+            && !CANCEL.load(Relaxed),
         "Temporary archive changed"
     );
     safety::allow_write(db, out)?;
@@ -328,11 +333,17 @@ fn read_meta(z: &mut ZipArchive<File>, name: &str, limit: u64) -> Result<Vec<u8>
 }
 fn verify(
     path: &Path,
-    destination: Option<&Path>,
+    destination: Option<(&Path, &str, (u64, u64))>,
     expected: Option<&[u8]>,
 ) -> Result<(Manifest, Option<PathBuf>)> {
     stage("Verifying every entry", 0);
     let original = files::inspect(text(path)?)?;
+    if let Some((dest, expected_stamp, id)) = destination {
+        ensure!(
+            expected_stamp == original.stamp && files::directory_identity(dest)? == id,
+            "Restore inputs changed"
+        );
+    }
     let mut f = files::checked(&original.path, &original.stamp)?;
     let count = preflight(&mut f)?;
     let mut z = ZipArchive::new(f)?;
@@ -397,10 +408,15 @@ fn verify(
         entries == count && total == m.original && omitted == m.excluded,
         "Archive count or size mismatch"
     );
+    // Limit summary data persisted in the library separately from the inventory.
+    ensure!(
+        serde_json::to_vec(&(&m.components, &m.warnings))?.len() <= 1024 * 1024,
+        "Project guide exceeds the display limit"
+    );
     let mut staging = None;
     let mut final_path = None;
     let mut dest_id = None;
-    if let Some(dest) = destination {
+    if let Some((dest, _, _)) = destination {
         space(dest, total - omitted)?;
         dest_id = Some(files::directory_identity(dest)?);
         let out = dest.join(&m.name);
@@ -423,6 +439,8 @@ fn verify(
         },
         (entries - 2) as u64,
     );
+    #[cfg(target_os = "macos")]
+    let mut last_output = None;
     for i in m.inventory.iter().filter(|i| !i.excluded()) {
         check()?;
         progress().path = i.path.clone();
@@ -457,13 +475,26 @@ fn verify(
                 let mut out = File::create_new(&p)?;
                 let hash = pump(&mut file, &mut out, i.size)?;
                 out.set_modified(
-                    std::time::UNIX_EPOCH + Duration::from_millis(i.modified.max(0) as u64),
+                    std::time::UNIX_EPOCH
+                        .checked_add(Duration::from_millis(i.modified.max(0) as u64))
+                        .ok_or_else(|| anyhow::anyhow!("Invalid modification time"))?,
                 )?;
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
                     out.set_permissions(fs::Permissions::from_mode(i.mode))?;
                 }
+                #[cfg(target_os = "macos")]
+                {
+                    // Flush every file with fsync. Issue the device-wide cache
+                    // barrier once for the staging volume before publication.
+                    use std::os::fd::AsRawFd;
+                    if unsafe { libc::fsync(out.as_raw_fd()) } != 0 {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                    last_output = Some(out);
+                }
+                #[cfg(not(target_os = "macos"))]
                 out.sync_all()?;
                 hash
             } else {
@@ -478,7 +509,7 @@ fn verify(
         "Archive changed during verification"
     );
     check()?;
-    if let (Some(tmp), Some(out), Some(dest)) = (staging, &final_path, destination) {
+    if let (Some(tmp), Some(out), Some((dest, _, _))) = (staging, &final_path, destination) {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -495,8 +526,14 @@ fn verify(
             }
             fs::set_permissions(tmp.path(), fs::Permissions::from_mode(m.root_mode))?;
         }
+        #[cfg(target_os = "macos")]
+        if let Some(file) = last_output {
+            file.sync_all()?;
+        }
         ensure!(
-            Some(files::directory_identity(dest)?) == dest_id,
+            Some(files::directory_identity(dest)?) == dest_id
+                && files::inspect(&original.path)?.stamp == original.stamp
+                && !CANCEL.load(Relaxed),
             "Restore destination changed"
         );
         publish_dir(tmp.path(), out)?;
@@ -572,6 +609,10 @@ pub(super) fn access(db: &Connection, q: &Value) -> Result<Value> {
     };
     let action = || -> Result<Value> {
         let stamp = files::inspect(text(&path)?)?.stamp;
+        let target = dest
+            .as_deref()
+            .map(|d| files::directory_identity(d).map(|id| (d, stamp.as_str(), id)))
+            .transpose()?;
         if let Some(dest) = &dest {
             let (manifest, _) = verify(&path, None, None)?;
             ensure!(
@@ -580,7 +621,7 @@ pub(super) fn access(db: &Connection, q: &Value) -> Result<Value> {
             );
             safety::allow_write(db, &dest.join(&manifest.name))?;
         }
-        let (m, restored) = verify(&path, dest.as_deref(), None)?;
+        let (m, restored) = verify(&path, target, None)?;
         ensure!(
             files::inspect(text(&path)?)?.stamp == stamp,
             "Archive changed"

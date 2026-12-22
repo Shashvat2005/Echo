@@ -15,6 +15,7 @@ void main() {
     final projects = <Data>[
       {
         'path': '/synthetic/root',
+        'excluded': 100,
         'name': 'Root',
         'size': 1000,
         'technologies': ['Dart'],
@@ -26,6 +27,14 @@ void main() {
         'parent': '/synthetic/root',
         'size': 500,
         'technologies': ['Dart'],
+        'drive': 'Test',
+      },
+      {
+        'path': '/synthetic/huge',
+        'name': 'Huge',
+        'size': 90000000,
+        'excluded': 0,
+        'technologies': ['Node.js'],
         'drive': 'Test',
       },
     ];
@@ -47,6 +56,10 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.text('Framework'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Root')).dy,
+      lessThan(tester.getTopLeft(find.text('Huge')).dy),
+    );
     await tester.tap(find.byTooltip('Expand'));
     await tester.pump();
     expect(find.text('Child'), findsOneWidget);

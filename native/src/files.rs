@@ -23,7 +23,8 @@ pub fn category(path: &str) -> &'static str {
         .as_str()
     {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tiff" | "tif" | "heic" | "heif"
-        | "avif" | "raw" | "dng" | "svg" => "Images",
+        | "avif" | "raw" | "dng" | "nef" | "nrw" | "cr2" | "cr3" | "arw" | "orf" | "rw2"
+        | "raf" | "pef" | "srw" | "svg" => "Images",
         "mov" | "mp4" | "avi" | "wmv" | "mkv" | "webm" | "m4v" => "Videos",
         "ogg" | "flac" | "mp3" | "wav" | "aac" | "m4a" | "aiff" => "Music",
         "rar" | "gz" | "zip" | "7z" | "tar" | "dmg" | "bz2" | "xz" => "Archives",

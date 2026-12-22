@@ -601,7 +601,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         ExpansionTile(
           tilePadding: EdgeInsets.zero,
           title: const Text('Local data and privacy'),
-          subtitle: const Text('Echo 0.3.0  ·  Show index location'),
+          subtitle: const Text('Echo 0.4.0  ·  Show index location'),
           children: [
             const Text(
               'Scans stay on this computer. The index includes paths and fingerprints. Managed libraries, links and offline placeholders are excluded.',
@@ -921,6 +921,55 @@ class History extends StatefulWidget {
 
 class _HistoryState extends State<History> {
   bool operations = false, loading = true;
+  Future<void> restoreCopy(Data row) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Restore a verified copy?'),
+        content: SizedBox(
+          width: 490,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              "Echo will recheck the retained file and copy its contents to the original path. Existing files are never replaced.\n\nFrom\n${row['other']}\n\nTo\n${row['path']}\n\nThe original stays in $bin. Use $bin to recover its original permissions and metadata.",
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Restore copy'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || ok != true) return;
+    setState(() => loading = true);
+    try {
+      final result = await widget.engine.call({
+        'cmd': 'restoreCopy',
+        'id': row['id'],
+        'path': row['path'],
+        'other': row['other'],
+        'confirmed': true,
+      });
+      if (mounted) {
+        widget.notify(
+          result['completed'] == true
+              ? 'Verified copy restored.'
+              : 'Copy could not be restored. Check the latest history entry.',
+        );
+      }
+    } catch (e) {
+      if (mounted) widget.notify('$e');
+    } finally {
+      if (mounted) await fetch();
+    }
+  }
+
   int request = 0;
   int offset = 0;
   List<Data> rows = [];
@@ -962,7 +1011,7 @@ class _HistoryState extends State<History> {
         SegmentedButton<bool>(
           segments: const [
             ButtonSegment(value: false, label: Text('Scans')),
-            ButtonSegment(value: true, label: Text('Cleanup & merges')),
+            ButtonSegment(value: true, label: Text('File operations')),
           ],
           selected: {operations},
           onSelectionChanged: (s) {
@@ -1011,6 +1060,13 @@ class _HistoryState extends State<History> {
                     if (operations) {
                       return ListTile(
                         title: Text("${v['kind']}  ·  ${v['state']}"),
+                        trailing: v['canRestore'] == true
+                            ? TextButton.icon(
+                                icon: const Icon(Icons.restore),
+                                label: const Text('Restore copy…'),
+                                onPressed: () => restoreCopy(v),
+                              )
+                            : null,
                         leading: Icon(
                           v['state'] == 'Complete'
                               ? Icons.check_circle_outline

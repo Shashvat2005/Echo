@@ -25,7 +25,7 @@ class VaultExplorer extends StatefulWidget {
 
 class _VaultExplorerState extends State<VaultExplorer> {
   String query = '',
-      sort = 'Size',
+      sort = 'Savings',
       framework = 'All frameworks',
       drive = 'All drives';
   final Set<String> expanded = {};
@@ -268,7 +268,10 @@ class _VaultExplorerState extends State<VaultExplorer> {
     filtered.sort((a, b) {
       switch (sort) {
         case 'Savings':
-          return number(b, 'excluded').compareTo(number(a, 'excluded'));
+          final saving = number(b, 'excluded').compareTo(number(a, 'excluded'));
+          return saving != 0
+              ? saving
+              : number(b, 'size').compareTo(number(a, 'size'));
         case 'Name':
           return (a['name'] ?? '').toString().compareTo(
             (b['name'] ?? '').toString(),
@@ -441,7 +444,14 @@ class _VaultExplorerState extends State<VaultExplorer> {
                   const Expanded(flex: 4, child: Text('Project')),
                   const Expanded(flex: 2, child: Text('Framework')),
                   const SizedBox(width: 86, child: Text('Size')),
-                  const SizedBox(width: 88, child: Text('Excludable')),
+                  const SizedBox(
+                    width: 88,
+                    child: Tooltip(
+                      message:
+                          'Estimated space from high-confidence exclusions, before ZIP compression',
+                      child: Text('Excludable'),
+                    ),
+                  ),
                   if (wide) const SizedBox(width: 100, child: Text('Modified')),
                 ],
               ),

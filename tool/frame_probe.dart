@@ -5,6 +5,7 @@ import 'dart:ui' show FrameTiming;
 import 'package:echo/design.dart';
 import 'package:echo/engine.dart';
 import 'package:echo/review.dart';
+import 'package:echo/vault_explorer.dart';
 import 'package:flutter/material.dart';
 
 class Fixture extends Engine {
@@ -44,28 +45,52 @@ Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
   final key = GlobalKey();
   final engine = Fixture();
+  const vault = bool.fromEnvironment("ECHO_VAULT_PROBE");
+  final projects = <Data>[
+    if (vault)
+      for (var i = 0; i < 3000; i++)
+        {
+          'path': '/Generated/Drive/Projects/Example $i',
+          'name': 'Example $i',
+          'size': (i + 1) * 1048576,
+          'excluded': (i % 61) * 10240,
+          'modified': 1765463600000,
+          'technologies': [i.isEven ? 'Flutter' : 'Rust'],
+          'drive': 'Generated',
+          'confidence': 'High',
+        },
+  ];
   runApp(
     MaterialApp(
       theme: EchoDesign.theme(Brightness.light),
       home: Scaffold(
-        body: Review(
-          key: key,
-          summary: const {
-            'id': 1,
-            'groups': 30,
-            'options': {},
-            'stats': {'files': 3000, 'skipped': 0},
-            'redundant': 12165120,
-          },
-          engine: engine,
-          run: engine.call,
-          notify: debugPrint,
-          onFinished: () {},
-          compareFolders: (_) {},
-          protected: const [],
-          presets: const {},
-          savePresets: (_) {},
-        ),
+        body: vault
+            ? VaultExplorer(
+                key: key,
+                projects: projects,
+                selected: const {},
+                onSelection: (_) {},
+                onPreview: (_) {},
+                onReveal: (_) {},
+              )
+            : Review(
+                key: key,
+                summary: const {
+                  'id': 1,
+                  'groups': 30,
+                  'options': {},
+                  'stats': {'files': 3000, 'skipped': 0},
+                  'redundant': 12165120,
+                },
+                engine: engine,
+                run: engine.call,
+                notify: debugPrint,
+                onFinished: () {},
+                compareFolders: (_) {},
+                protected: const [],
+                presets: const {},
+                savePresets: (_) {},
+              ),
       ),
     ),
   );

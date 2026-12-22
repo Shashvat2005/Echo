@@ -87,6 +87,7 @@ def generate(root: Path) -> dict[str, str]:
 
     project("local-dependency", "Node.js", {
         "package.json": '{"name":"echo-local-dependency-host","dependencies":{"fixture-lib":"file:vendor/fixture-lib"}}\n',
+        "package-lock.json": '{"name":"echo-local-dependency-host","lockfileVersion":3,"requires":true,"packages":{"":{"name":"echo-local-dependency-host","dependencies":{"fixture-lib":"file:vendor/fixture-lib"}},"node_modules/fixture-lib":{"version":"0.0.1","resolved":"file:vendor/fixture-lib"}}}\n',
         "vendor/fixture-lib/package.json": '{"name":"fixture-lib","version":"0.0.1"}\n',
         "vendor/fixture-lib/index.js": 'module.exports = "locally edited dependency";\n',
         "vendor/fixture-lib/LOCAL_EDIT.txt": 'Edited fixture content; preserve through roundtrip.\n',
@@ -98,4 +99,5 @@ def generate(root: Path) -> dict[str, str]:
     put("false-positives/random/.gitignore", 'target/\n')
     put("false-positives/readme.md", 'No project metadata here.\n')
     put("false-positives/node_modules/README.md", 'Dependency-only marker fixture.\n')
+    put("unknown-project/notes.txt", 'No project manifest or source marker.\n')
     return expected

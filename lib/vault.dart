@@ -32,6 +32,7 @@ class _VaultState extends State<ProjectVault> {
   var step = _Step.discover;
   final roots = <String>{};
   Set<String> selected = {}, keep = {};
+  final omitPackages = <String>{};
   List<String> recent = [];
   List<Data> projects = [], archives = [], results = [], rows = [];
   Data? plan;
@@ -186,6 +187,7 @@ class _VaultState extends State<ProjectVault> {
     mode = 'archive';
     sourceOnly = false;
     keep = {};
+    omitPackages.clear();
     plan = null;
     go(_Step.options);
   }
@@ -212,6 +214,7 @@ class _VaultState extends State<ProjectVault> {
       'projects': selected.toList(),
       'sourceOnly': sourceOnly,
       'keep': keep.toList(),
+      'omitPackages': omitPackages.toList(),
       'compression': compression,
       'destination': destination,
     });
@@ -532,6 +535,7 @@ class _VaultState extends State<ProjectVault> {
                   mode = s!;
                   sourceOnly = false;
                   keep.clear();
+                  omitPackages.clear();
                 }),
                 child: Column(
                   children: [
@@ -635,7 +639,12 @@ class _VaultState extends State<ProjectVault> {
     final items = list(v['projects']);
     final dirty = items.any(
       (a) =>
-          list(a['artifacts']).any((b) => b['kept'] != keep.contains(b['key'])),
+          list(
+            a['artifacts'],
+          ).any((b) => b['kept'] != keep.contains(b['key'])) ||
+          list(
+            a['review'],
+          ).any((b) => b['approved'] != omitPackages.contains(b['key'])),
     );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -717,6 +726,34 @@ class _VaultState extends State<ProjectVault> {
                             "${p.relative(b['key'], from: a['project'])} · ${b['reason']}",
                           ),
                         ),
+                      if (list(a['review']).isNotEmpty) ...[
+                        Text(
+                          'Optional npm exclusions',
+                          style: t.textTheme.titleSmall,
+                        ),
+                        const Text(
+                          'Versions match both lockfiles. Local edits cannot be verified. Omit a package only after checking its files. Keep the original.',
+                        ),
+                        for (final b in list(a['review']))
+                          CheckboxListTile(
+                            controlAffinity: ListTileControlAffinity.leading,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(
+                              "Omit ${p.basename(b['key'])} · ${space(b['size'])}",
+                            ),
+                            subtitle: Text(
+                              p.relative(b['key'], from: a['project']),
+                            ),
+                            value: omitPackages.contains(b['key']),
+                            onChanged: (value) => setState(() {
+                              if (value == true) {
+                                omitPackages.add(b['key']);
+                              } else {
+                                omitPackages.remove(b['key']);
+                              }
+                            }),
+                          ),
+                      ],
                       if ((a['commands'] as List).isNotEmpty)
                         Text('After extraction', style: t.textTheme.titleSmall),
                       for (final c in a['commands'])

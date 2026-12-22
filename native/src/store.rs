@@ -32,6 +32,13 @@ pub fn open(path: &str) -> Result<Connection> {
     CREATE INDEX folder_score ON folder_pairs(scan,score DESC);
     PRAGMA user_version=4; COMMIT;")?;
     }
+    // Additive table so earlier installations can still open their index.
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS recycle_evidence(
+        operation INTEGER PRIMARY KEY, path TEXT NOT NULL, keeper TEXT NOT NULL,
+        digest TEXT NOT NULL, stamp TEXT NOT NULL, parent TEXT NOT NULL
+    )",
+    )?;
     Ok(db)
 }
 pub fn collect<P: rusqlite::Params>(
@@ -114,7 +121,10 @@ pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
         }
         "history" => {
             return Ok(
-                json!({"rows":collect(db,"SELECT kind,path,other,state,created FROM journal ORDER BY rowid DESC LIMIT 100 OFFSET ?",[q["offset"].as_i64().unwrap_or(0)],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"other":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"created":r.get::<_,i64>(4)?})))?}),
+                json!({"rows":collect(db,"SELECT j.kind,j.path,j.other,j.state,j.created,j.rowid,
+                  e.operation IS NOT NULL AND j.state='Complete' AND j.kind='Recycle'
+                  FROM journal j LEFT JOIN recycle_evidence e ON e.operation=j.rowid AND e.path=j.path AND e.keeper=j.other
+                  ORDER BY j.rowid DESC LIMIT 100 OFFSET ?",[q["offset"].as_i64().unwrap_or(0)],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"other":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"created":r.get::<_,i64>(4)?,"id":r.get::<_,i64>(5)?,"canRestore":r.get::<_,bool>(6)?})))?}),
             );
         }
         _ => {}

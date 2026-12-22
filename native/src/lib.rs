@@ -117,6 +117,7 @@ pub fn request(q: Value) -> Result<Value> {
                 | "scheduled"
                 | "profile"
                 | "confirm"
+                | "restoreCopy"
                 | "merge"
                 | "preference"
                 | "clear"
@@ -140,6 +141,7 @@ pub fn request(q: Value) -> Result<Value> {
         "members" => store::members(&db, id, &q),
         "overview" => store::overview(&db, id),
         "plan" => safety::plan(&db, id, &q),
+        "restoreCopy" => folders::restore_copy(&db, &q),
         "confirm" => safety::confirm(&db, &q, safety::trash),
         "compare" | "mergePlan" | "merge" | "folderPage" => folders::handle(&db, &q),
         "similar" => similarity::list(&db, id, &q),

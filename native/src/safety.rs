@@ -189,6 +189,24 @@ pub fn confirm(db: &Connection, q: &Value, recycle: impl Fn(&str) -> Result<()>)
             let _target = checked(path, &a.target.stamp)?;
             require_single_stream(&a.target)?;
             equal(&a.target, &a.keeper, Some(&a.hash))?;
+            let parent = directory_identity(Path::new(path).parent().unwrap())?;
+            // Bind recovery evidence to this pending journal entry before handoff.
+            // Only a completed recycle can subsequently authorize a copy.
+            db.execute(
+                "INSERT INTO recycle_evidence(operation,path,keeper,digest,stamp,parent)
+                        VALUES(?,?,?,?,?,?)",
+                params![
+                    db.last_insert_rowid(),
+                    path,
+                    a.keeper.path,
+                    a.hash,
+                    a.keeper.stamp,
+                    serde_json::to_string(&parent)?
+                ],
+            )?;
+            checked(path, &a.target.stamp)?;
+            checked(&a.keeper.path, &a.keeper.stamp)?;
+            ensure!(!CANCEL.load(Relaxed), "Cancelled");
             recycle(path)
         })? {
             moved += 1
@@ -204,7 +222,8 @@ pub fn trash(path: &str) -> Result<()> {
 pub(super) fn trash_location(path: &str) -> Result<Option<String>> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
     let mut moved = None;
-    let url = NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), false);
+    let url =
+        NSURL::fileURLWithPath_isDirectory(&NSString::from_str(path), Path::new(path).is_dir());
     NSFileManager::defaultManager()
         .trashItemAtURL_resultingItemURL_error(&url, Some(&mut moved))
         .map_err(|e| anyhow::anyhow!("{e}"))?;

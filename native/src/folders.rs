@@ -355,6 +355,49 @@ fn copy(merge: &Merge, item: &CopyItem) -> Result<()> {
     out.persist_noclobber(&item.to)?;
     Ok(())
 }
+/// Recover bytes only. Never search Trash, move the keeper, replace an existing
+/// file or reconstruct from an unverified path in older history.
+pub fn restore_copy(db: &Connection, q: &Value) -> Result<Value> {
+    ensure!(q["confirmed"] == true, "Confirmation required");
+    let to = string(q, "path")?;
+    let from = string(q, "other")?;
+    let key = q["id"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("Choose a completed operation"))?;
+    let (hash, stamp, parent):(String,String,String)=db.query_row(
+        "SELECT e.digest,e.stamp,e.parent FROM journal j JOIN recycle_evidence e ON j.rowid=e.operation
+         WHERE j.rowid=? AND j.kind='Recycle' AND j.state='Complete'
+         AND e.path=j.path AND e.keeper=j.other AND j.path=? AND j.other=?",
+        params![key,to,from],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    let target = PathBuf::from(to);
+    let root = target
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("Invalid original location"))?
+        .to_owned();
+    let merge = Merge {
+        root,
+        identity: serde_json::from_str(&parent)?,
+        token: 0,
+        count: 1,
+    };
+    stage("Restoring verified copy", 1);
+    let complete = safety::journal(db, "Restore copy", from, to, || {
+        safety::allow_write(db, &target)?;
+        ensure!(!protected(&target), "Protected destination");
+        merge.check_destination()?;
+        let source = inspect(from)?;
+        ensure!(source.stamp == stamp, "Retained copy has changed");
+        copy(
+            &merge,
+            &CopyItem {
+                source,
+                hash,
+                to: target,
+            },
+        )
+    })?;
+    Ok(json!({"completed":complete}))
+}
 fn apply(db: &Connection, q: &Value, plan: Preview) -> Result<Value> {
     let m = plan
         .merge

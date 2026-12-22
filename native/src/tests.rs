@@ -103,6 +103,31 @@ fn no_final_copy_and_no_stale_plan() -> Result<()> {
     })?;
     assert_eq!(result["completed"], 2);
     assert_eq!(fs::read_to_string(p.join("c"))?, "same");
+    let rows = send(db, json!({"cmd":"history"}));
+    let restorable: Vec<_> = rows["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|v| v["canRestore"] == true)
+        .collect();
+    assert_eq!(restorable.len(), 2);
+    let restore = |r: &Value| json!({"cmd":"restoreCopy","db":db,"confirmed":true,"id":r["id"],"path":r["path"],"other":r["other"]});
+    let mut invalid = restore(restorable[0]);
+    invalid["confirmed"] = json!(false);
+    assert!(request(invalid).is_err());
+    let mut invalid = restore(restorable[0]);
+    invalid["path"] = json!(p.join("other"));
+    assert!(request(invalid).is_err());
+    assert_eq!(request(restore(restorable[0]))?["completed"], true);
+    let restored = restorable[0]["path"].as_str().unwrap();
+    assert_eq!(fs::read(restored)?, b"same");
+    fs::write(restored, "new file")?;
+    assert_eq!(request(restore(restorable[0]))?["completed"], false);
+    assert_eq!(fs::read(restored)?, b"new file");
+    fs::write(p.join("c"), "changed")?;
+    assert_eq!(request(restore(restorable[1]))?["completed"], false);
+    assert!(!std::path::Path::new(restorable[1]["path"].as_str().unwrap()).exists());
+    assert_eq!(fs::read_dir(&bin)?.count(), 2);
     Ok(())
 }
 #[test]
@@ -930,6 +955,78 @@ fn vault_preserves_git_and_rejects_linked_content() -> Result<()> {
         q["sourceOnly"] = json!(false);
         std::os::unix::fs::symlink(t.path(), p.join("escape"))?;
         assert!(request(q).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn vault_package_choices_are_never_automatic_or_destructive() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.db");
+    let db = db.to_str().unwrap();
+    let project = t.path().join("node");
+    let pkg = project.join("node_modules/sample");
+    fs::create_dir_all(&pkg)?;
+    fs::write(
+        project.join("package.json"),
+        r#"{"dependencies":{"sample":"1.0.0"}}"#,
+    )?;
+    let info = json!({"version":"1.0.0","resolved":"https://registry.npmjs.org/sample/-/sample-1.0.0.tgz","integrity":format!("sha512-{}","A".repeat(88))});
+    let lock = json!({"lockfileVersion":3,"packages":{"":{"dependencies":{"sample":"1.0.0"}},"node_modules/sample":info}});
+    for name in ["package-lock.json", "node_modules/.package-lock.json"] {
+        fs::write(project.join(name), lock.to_string())?;
+    }
+    fs::write(
+        pkg.join("package.json"),
+        r#"{"name":"sample","version":"1.0.0"}"#,
+    )?;
+    fs::write(pkg.join("index.js"), "// local modification")?;
+    let mut q = json!({"db":db,"cmd":"vaultPlan","projects":[project],"destination":t.path()});
+    let first = request(q.clone())?;
+    assert_eq!(first["excludedFiles"], 0);
+    let key = first["projects"][0]["review"][0]["key"].clone();
+    assert!(key.is_string());
+    q["omitPackages"] = json!([key]);
+    let opt = request(q.clone())?;
+    assert_eq!(opt["excludedFiles"], 2);
+    let result = send(
+        db,
+        json!({"cmd":"vaultRun","token":opt["token"],"confirmed":true}),
+    );
+    let file = string(&result["results"][0], "path")?;
+    let mut zip = zip::ZipArchive::new(fs::File::open(file)?)?;
+    assert!(zip.by_name("Project/node_modules/sample/index.js").is_err());
+    assert!(zip.by_name("Project/package-lock.json").is_ok());
+    assert_eq!(fs::read(pkg.join("index.js"))?, b"// local modification");
+    for mode in ["clean", "free"] {
+        q["mode"] = json!(mode);
+        assert!(request(q.clone()).is_err());
+    }
+    q["mode"] = json!("archive");
+    fs::write(pkg.join(".env"), "synthetic")?;
+    assert!(request(q).is_err());
+    Ok(())
+}
+
+#[test]
+fn vault_rechecks_source_and_archive_before_second_confirmation() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.db");
+    let db = db.to_str().unwrap();
+    send(db, json!({"cmd":"init"}));
+    send(db, json!({"cmd":"vaultLibrary"}));
+    let root = t.path().join("sample");
+    fs::create_dir(&root)?;
+    fs::write(root.join("package.json"), "{}")?;
+    for damage in [true, false] {
+        fs::write(root.join("src.js"), "// generated")?;
+        vault::test_receipt_revalidation(
+            &store::open(db)?,
+            &json!({"projects":[root],"destination":t.path(),"db":db,"damage":damage}),
+        )?;
+        assert!(root.exists());
     }
     Ok(())
 }

@@ -12,6 +12,7 @@ use std::{
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 mod archive;
+mod dependencies;
 mod plan;
 mod rules;
 
@@ -74,6 +75,7 @@ fn portable(p: &str) -> Result<String> {
                 && !((upper.starts_with("COM") || upper.starts_with("LPT"))
                     && upper.len() == 4
                     && upper.as_bytes()[3].is_ascii_digit())
+                && !managed(name)
                 && !name.to_lowercase().ends_with(".photoslibrary")
                 && !name.to_lowercase().ends_with(".photolibrary"),
             "Unportable, managed or unsafe archive path"
@@ -210,13 +212,21 @@ fn roots(
 ) -> Result<BTreeMap<PathBuf, rules::Detection>> {
     let mut out = BTreeMap::new();
     let mut visited = Vec::<PathBuf>::new();
-    let mut paths = selected
-        .iter()
-        .map(|s| dir(s))
-        .collect::<Result<Vec<_>>>()?;
+    let mut paths = Vec::new();
+    for s in selected {
+        match dir(s) {
+            Ok(p) => paths.push(p),
+            Err(e) if strict || selected.len() == 1 => return Err(e),
+            Err(_) => progress().skipped += 1,
+        }
+    }
+    ensure!(!paths.is_empty(), "All selected folders are unavailable");
     paths.sort();
     for root in paths {
-        if visited.iter().any(|p| root.starts_with(p)) {
+        if visited
+            .iter()
+            .any(|p| root == *p || deep && root.starts_with(p))
+        {
             continue;
         }
         visited.push(root.clone());
@@ -313,6 +323,7 @@ impl Item {
 struct Tree {
     root: PathBuf,
     identity: (u64, u64),
+    root_stamp: String,
     items: Vec<Item>,
     projects: BTreeMap<PathBuf, rules::Detection>,
     warnings: BTreeSet<String>,
@@ -479,6 +490,22 @@ fn classification(
                     rule = Some("Python bytecode header with matching source");
                 }
             } else if part == ".dart_tool"
+                && tech.contains("Flutter")
+                && rest.starts_with("flutter_build")
+                && matches!(name.as_ref(), "app.dill" | "kernel_blob.bin")
+                && rest
+                    .parent()
+                    .and_then(Path::file_name)
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|v| v.len() == 32 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            {
+                let mut magic = [0u8; 4];
+                if files::open(text(path)?)?.read_exact(&mut magic).is_ok()
+                    && magic == [0x90, 0xab, 0xcd, 0xef]
+                {
+                    rule = Some("Flutter kernel signature inside a fingerprinted build");
+                }
+            } else if part == ".dart_tool"
                 && tech.contains("Dart")
                 && rest == Path::new("package_config.json")
                 && serde_json::from_str::<Value>(&rules::read(&folder, "package_config.json"))
@@ -538,6 +565,7 @@ fn inventory(
     strict: bool,
 ) -> Result<Tree> {
     let identity = files::directory_identity(root)?;
+    let root_stamp = files::inspected(text(root)?, &fs::symlink_metadata(root)?)?.stamp;
     let mut warnings = BTreeSet::from([REPRO.to_owned()]);
     let mut blocked = false;
     let mut items = Vec::new();
@@ -579,6 +607,7 @@ fn inventory(
         blocked = true;
         warnings.insert(METADATA.into());
     }
+    let mut nested_git = false;
     let mut walker = WalkDir::new(root)
         .min_depth(1)
         .follow_root_links(false)
@@ -599,6 +628,7 @@ fn inventory(
         };
         let path = entry.path();
         let file_name = entry.file_name().to_string_lossy();
+        nested_git |= file_name.eq_ignore_ascii_case(".git");
         if managed(&file_name)
             || file_name.ends_with(".icloud")
             || entry.file_type().is_symlink()
@@ -688,7 +718,7 @@ fn inventory(
         }
         if file_name == "vendor" || file_name == "patches" || file_name == "node_modules" {
             warnings.insert(
-                "Installed, vendored and patched packages are kept. Local edits may be unique."
+                "Installed and vendored packages can contain unique local edits. Review any proposed omissions."
                     .into(),
             );
         }
@@ -721,6 +751,14 @@ fn inventory(
             p.path = text(path)?.into();
         }
     }
+    if nested_git && !git {
+        for i in &mut items {
+            i.reason = None;
+        }
+        excluded = 0;
+        blocked = true;
+        warnings.insert("Nested Git data detected. Keep all artifacts and the original.".into());
+    }
     items.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     ensure!(
         files::directory_identity(root)? == identity,
@@ -729,6 +767,7 @@ fn inventory(
     Ok(Tree {
         root: root.to_owned(),
         identity,
+        root_stamp,
         items,
         projects,
         warnings,
@@ -799,7 +838,14 @@ fn discover(q: &Value) -> Result<Value> {
             .take_while(|(p, _)| p.starts_with(root))
             .map(|(p, d)| (p.clone(), d.clone()))
             .collect();
-        let tree = inventory(root, group, false)?;
+        let tree = match inventory(root, group, false) {
+            Ok(tree) => tree,
+            Err(e) if CANCEL.load(Relaxed) || found.len() == 1 => return Err(e),
+            Err(_) => {
+                progress().skipped += 1;
+                continue;
+            }
+        };
         if q["hints"] == false
             && tree.projects[root].confidence == "Hint"
             && tree.projects.len() == 1
@@ -864,3 +910,6 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
         _ => bail!("Unknown vault operation"),
     }
 }
+
+#[cfg(test)]
+pub(crate) use plan::test_receipt_revalidation;

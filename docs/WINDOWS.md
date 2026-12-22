@@ -1,6 +1,6 @@
 # Windows x64 testing
 
-0.3.0 has Windows runner, native adapter, test and installer sources. The Rust tests type-check for x86_64-pc-windows-msvc from the development Mac using portable BLAKE3 and host SQLite discovery. No Windows executable was linked or run here. Neither the installer nor the Recycle Bin adapter has passed a Windows runtime check.
+0.4.0 has Windows runner, native adapter, test and installer sources. The Rust tests type-check for x86_64-pc-windows-msvc from the development Mac using portable BLAKE3 and host SQLite discovery. No Windows executable was linked or run here. Neither the installer nor the Recycle Bin adapter has passed a Windows runtime check.
 
 ## Build on an isolated Windows 10 or 11 x64 machine
 
@@ -22,7 +22,7 @@ python tool\smoke.py build\windows\x64\runner\Release\echo_core.dll
 & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" tool\windows.iss
 ```
 
-Keep all files beside `build\windows\x64\runner\Release\echo.exe`. The installer target is `build\dist\Echo-0.3.0-x64.exe`. Stop on the first failure. The [workflow](../.github/workflows/desktop.yml) defines these checks and compilation on a Windows runner. No remote run was started.
+Keep all files beside `build\windows\x64\runner\Release\echo.exe`. The installer target is `build\dist\Echo-0.4.0-x64.exe`. Stop on the first failure. The [workflow](../.github/workflows/desktop.yml) defines these checks and compilation on a Windows runner. No remote run was started.
 
 ## What to verify
 

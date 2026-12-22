@@ -91,6 +91,11 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
         paths.push(p);
     }
     let keep = list(q, "keep")?;
+    let mut omit = list(q, "omitPackages")?;
+    ensure!(
+        omit.is_empty() || mode == "archive",
+        "Package review requires retaining the original"
+    );
     let mut reserved = HashSet::new();
     let mut batch = Batch {
         token: safety::token(),
@@ -135,6 +140,25 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
         }
         tree.excluded = 0;
         let mut keys = BTreeMap::<String, (u64, String, bool)>::new();
+        let mut review = vec![];
+        if mode == "archive" {
+            for (key, indices) in dependencies::choices(&tree)? {
+                let approved = omit.remove(&key);
+                let mut bytes = 0;
+                for index in indices {
+                    let i = &mut tree.items[index];
+                    bytes += i.size;
+                    if approved {
+                        i.reason = Some("Reviewed npm package · local edits unverified".into());
+                        i.artifact = None;
+                    }
+                }
+                if approved {
+                    tree.warnings.insert("Reviewed npm packages were omitted. Local changes may exist only in the original. Keep it.".into());
+                }
+                review.push(json!({"key":key,"size":bytes,"approved":approved}));
+            }
+        }
         stage("Checksumming source files", tree.items.len() as u64);
         for idx in 0..tree.items.len() {
             check()?;
@@ -225,9 +249,13 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
         }
         warnings.extend(tree.warnings.clone());
         let artifacts:Vec<_>=keys.into_iter().map(|(key,(bytes,reason,kept))|json!({"key":key,"size":bytes,"reason":reason,"kept":kept})).collect();
-        details.push(json!({"project":p,"path":out,"size":tree.total,"excluded":tree.excluded,"artifacts":artifacts,"canRecycle":!tree.blocked&&mode=="free","commands":tree.projects[&p].commands}));
+        details.push(json!({"project":p,"path":out,"size":tree.total,"excluded":tree.excluded,"artifacts":artifacts,"review":review,"canRecycle":!tree.blocked&&mode=="free","commands":tree.projects[&p].commands}));
         batch.items.push(Work { tree, out, dest_id });
     }
+    ensure!(
+        omit.is_empty(),
+        "Package evidence changed. Review the project again."
+    );
     if let Some(dest) = dest {
         archive::space(&dest, estimate)?;
     }
@@ -358,6 +386,13 @@ pub(super) fn run(db: &Connection, q: &Value) -> Result<Value> {
     Ok(json!({"results":results,"cancelled":CANCEL.load(Relaxed)}))
 }
 pub(super) fn recycle(db: &Connection, q: &Value) -> Result<Value> {
+    recycle_using(db, q, safety::trash)
+}
+fn recycle_using(
+    db: &Connection,
+    q: &Value,
+    recycle: impl FnOnce(&str) -> Result<()>,
+) -> Result<Value> {
     ensure!(
         q["confirmed"] == true,
         "Explicit final confirmation required"
@@ -386,8 +421,50 @@ pub(super) fn recycle(db: &Connection, q: &Value) -> Result<Value> {
                 && !CANCEL.load(Relaxed),
             "Original or archive changed"
         );
-        safety::trash(text(root)?)?;
+        recycle(text(root)?)?;
         drop(zip);
         Ok(json!({"recycled":true,"archive":w.out}))
     })
+}
+
+#[cfg(test)]
+pub(crate) fn test_receipt_revalidation(db: &Connection, q: &Value) -> Result<()> {
+    // Inject a receipt from a keep-original archive to test refusal paths
+    // even on volumes whose extended metadata always blocks recycling.
+    let plan = prepare(db, q)?;
+    let mut batch = ACTIVE.lock().unwrap().take().unwrap();
+    let mut work = batch.items.pop().unwrap();
+    let created = archive::create(db, &mut work.tree, &work.out, 6, false, work.dest_id)?;
+    let stamp = string(&created, "stamp")?.to_owned();
+    let token = plan["token"].as_u64().unwrap();
+    let path = work.out.clone();
+    let src = work.tree.root.join("src.js");
+    RECEIPTS.lock().unwrap().insert(
+        token,
+        Receipt {
+            db: batch.db,
+            stamp,
+            work,
+        },
+    );
+    let mut confirmation = json!({"db":q["db"],"token":token,"confirmed":false});
+    let reject = |_: &str| -> Result<()> { panic!("Recycler must not be called") };
+    assert!(recycle_using(db, &confirmation, reject).is_err());
+    if q["damage"] == true {
+        fs::write(path, b"broken")?;
+    } else {
+        fs::write(src, b"new source")?;
+    }
+    confirmation["confirmed"] = json!(true);
+    let err = recycle_using(db, &confirmation, reject)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("changed"), "{err}");
+    assert!(
+        recycle_using(db, &confirmation, reject)
+            .unwrap_err()
+            .to_string()
+            .contains("expired")
+    );
+    Ok(())
 }
