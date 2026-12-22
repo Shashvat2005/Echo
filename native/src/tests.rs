@@ -733,9 +733,16 @@ fn folder_plan_counts_occurrences_and_refuses_a_replaced_destination() -> Result
     let (a, b) = (t.path().join("a"), t.path().join("b"));
     fs::create_dir(&a)?;
     fs::create_dir(&b)?;
+    let compare = || send(db, json!({"cmd":"compare","left":a,"right":b}));
+    let empty = compare();
+    assert_eq!(empty["count"], 0);
+    assert_eq!(empty["percent"], 100.0);
     for i in 0..3 {
         fs::write(a.join(format!("left-{i}")), "shared")?;
     }
+    let one_side = compare();
+    assert_eq!(one_side["counts"]["Source only"], 3);
+    assert_eq!(one_side["percent"], 0.0);
     for i in 0..2 {
         fs::write(b.join(format!("right-{i}")), "shared")?;
     }
