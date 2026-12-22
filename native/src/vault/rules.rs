@@ -387,7 +387,16 @@ pub(super) fn detect(root: &Path, n: &BTreeSet<String>) -> Option<Detection> {
         .any(|s| s.starts_with("requirements-") && s.ends_with(".txt"))
     {
         add("Python");
-        strong = true;
+        strong |= any(&[
+            "pyproject.toml",
+            "setup.py",
+            "setup.cfg",
+            "requirements.txt",
+            "environment.yml",
+            "Pipfile",
+        ]) || n
+            .iter()
+            .any(|s| s.starts_with("requirements-") && s.ends_with(".txt"));
         let py = read(root, "pyproject.toml");
         if let Some(v) = version(&read(root, ".python-version")) {
             d.versions.insert(format!("Python {v}"));
@@ -401,21 +410,44 @@ pub(super) fn detect(root: &Path, n: &BTreeSet<String>) -> Option<Detection> {
         }
         if has("uv.lock") {
             add("uv");
-            cmd("uv sync --frozen");
+            if has("pyproject.toml") {
+                cmd("uv sync --frozen");
+            } else {
+                warn("Recover pyproject.toml before restoring the uv environment.");
+            }
         } else if has("poetry.lock") || py.contains("[tool.poetry]") {
             add("Poetry");
-            cmd("poetry install");
+            if has("pyproject.toml") {
+                cmd("poetry install");
+            } else {
+                warn("Recover pyproject.toml before restoring the Poetry environment.");
+            }
         } else if has("environment.yml") {
             add("Conda");
             cmd("conda env create -f environment.yml");
-        } else if has("Pipfile") {
+        } else if any(&["Pipfile", "Pipfile.lock"]) {
             add("Pipenv");
-            cmd("pipenv install");
+            if has("Pipfile") {
+                cmd(if has("Pipfile.lock") {
+                    "pipenv sync"
+                } else {
+                    "pipenv install"
+                });
+            } else {
+                warn("Recover the missing Pipfile before restoring the Pipenv environment.");
+            }
         } else {
             add("pip");
             cmd("python -m venv .venv");
             if has("requirements.txt") {
                 cmd("python -m pip install -r requirements.txt");
+            } else if n
+                .iter()
+                .any(|s| s.starts_with("requirements-") && s.ends_with(".txt"))
+            {
+                warn(
+                    "Choose the requirements file for your environment before installing packages.",
+                );
             } else if any(&["pyproject.toml", "setup.py"]) {
                 cmd("python -m pip install .");
             }

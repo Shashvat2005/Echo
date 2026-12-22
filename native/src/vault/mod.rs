@@ -824,7 +824,10 @@ fn discover(q: &Value) -> Result<Value> {
         !selected.is_empty() && selected.len() <= 64,
         "Choose up to 64 locations"
     );
-    let found = roots(&selected, false, q["recursive"] != false)?;
+    let mut found = roots(&selected, false, q["recursive"] != false)?;
+    if q["hints"] == false {
+        found.retain(|_, d| d.confidence != "Hint");
+    }
     let mut projects = vec![];
     let mut total = 0;
     let mut excluded = 0;
@@ -846,12 +849,6 @@ fn discover(q: &Value) -> Result<Value> {
                 continue;
             }
         };
-        if q["hints"] == false
-            && tree.projects[root].confidence == "Hint"
-            && tree.projects.len() == 1
-        {
-            continue;
-        }
         total += tree.total;
         excluded += tree.excluded;
         for (owner, d) in &tree.projects {

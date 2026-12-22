@@ -1030,3 +1030,29 @@ fn vault_rechecks_source_and_archive_before_second_confirmation() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn vault_hiding_hints_preserves_real_components_and_incomplete_lockfiles() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.db");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("parent");
+    fs::create_dir_all(p.join("node_modules/ignored"))?;
+    fs::write(p.join("node_modules/ignored/package.json"), "{}")?;
+    fs::create_dir(p.join("child"))?;
+    fs::write(p.join("child/Pipfile.lock"), "{}")?;
+    let discover = || send(db, json!({"cmd":"vaultDiscover","roots":[p],"hints":false}));
+    let found = discover();
+    assert_eq!(found["size"], 2);
+    let projects = found["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0]["confidence"], "Review");
+    assert_eq!(projects[0]["commands"], json!([]));
+    fs::write(p.join("child/Pipfile"), "[packages]")?;
+    assert_eq!(
+        discover()["projects"][0]["commands"],
+        json!(["pipenv sync"])
+    );
+    Ok(())
+}

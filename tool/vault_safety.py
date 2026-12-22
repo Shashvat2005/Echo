@@ -5,8 +5,24 @@ import json
 import os
 import tempfile
 import time
+import subprocess
+import sys
 import zipfile
 from smoke import request
+
+
+def crash_writer(root):
+    # Exit this test child only, without unwinding the in-flight native writer.
+    db = root/'probe.sqlite'
+    preview = request(db, 'vaultPlan', projects=[str(root/'Large')], destination=str(root/'Archives'))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(request, db, 'vaultRun', token=preview['token'], confirmed=True)
+        while not job.done():
+            state = request(db, 'status')
+            if state['phase'] == 'Writing ZIP' and state['path'] == 'large.dat':
+                os._exit(23)
+            time.sleep(0.001)
+    raise AssertionError('Writer already finished')
 
 
 def check():
@@ -98,7 +114,20 @@ def check():
         assert not request(db, 'vaultLibrary')['archives'][0]['verified']
         assert request(db, 'vaultVerify', path=str(root/'Detached'/good.name))['verified']
         print('Refused substituted destination and verified the moved ZIP at its new path.')
+        child = subprocess.run([sys.executable, __file__, sys.argv[1], '--crash-writer', str(root)],
+                               check=False, timeout=40)
+        assert child.returncode == 23
+        request(db, 'init')
+        latest = request(db, 'history')['rows'][0]
+        assert 'Interrupted' in latest['state'] and latest['kind'] == 'Archive project', latest
+        assert not list(out.glob('*.zip')) and list(out.glob('*.partial'))
+        assert (second/'data.txt').read_bytes() == b'edited during write'
+        assert len(request(db, 'vaultLibrary')['archives']) == 2
+        print('Terminated during compression. Restart flagged interruption and kept partial output unpublished.')
 
 
 if __name__ == '__main__':
-    check()
+    if len(sys.argv) == 4 and sys.argv[2] == '--crash-writer':
+        crash_writer(Path(sys.argv[3]))
+    else:
+        check()
