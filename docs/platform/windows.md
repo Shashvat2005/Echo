@@ -9,14 +9,18 @@ Echo finds duplicate files, compares folders, and archives development projects 
 <!-- downloads:start -->
 ## Download
 
-A public Windows installer is pending. The intended installer name is `Echo-0.4.0+7-Windows-x64-Setup.exe`. Windows SmartScreen may warn about an unsigned or unfamiliar installer. signing and native installation checks remain pending.
+The Echo 0.4.0+7 Windows installer is pending. The intended installer name is `Echo-0.4.0+7-Windows-x64-Setup.exe`. Windows SmartScreen may warn about an unsigned or unfamiliar installer. Signing and native installation checks remain pending.
 <!-- downloads:end -->
+
+## Installation
+
+Once available, compare the installer hash with the release checksum. Run Setup, choose a per-user directory and optionally add a desktop shortcut. Use Windows Installed apps to uninstall. Confirm the source before trusting an unsigned package. Keep SmartScreen enabled.
 
 ## Access and recovery
 
 Folder access depends on Windows permissions and the availability of each drive. Reconnect removable drives and review a fresh preview if a location changes. Native Windows behavior, including removable and network volumes, remains to be tested.
 
-Eligible duplicate cleanup is designed to use the Recycle Bin after review and confirmation. The Windows adapter and its recovery behavior have not yet passed native runtime checks. History supports verified-copy recovery for eligible recent operations. the Recycle Bin is needed for original metadata and older operations. Check source and destination before retrying an interrupted operation.
+Eligible duplicate cleanup is designed to use the Recycle Bin after review and confirmation. The Windows adapter and its recovery behavior have not yet passed native runtime checks. History supports verified-copy recovery for eligible recent operations. The Recycle Bin is needed for original metadata and older operations. Check source and destination before retrying an interrupted operation.
 
 Project Vault inventories development projects and creates verified ZIP archives while keeping originals by default. Review exclusions and retain an independent backup. ZIPs are unencrypted and do not preserve all filesystem metadata. Original-project recycling is withheld when metadata cannot be established. Windows Vault behavior still needs native testing. [See the Vault screenshots](https://github.com/Shashvat2005/Echo/tree/main/docs/screens/vault).
 
@@ -38,4 +42,4 @@ Use generated fixtures. Run `cargo test --locked --manifest-path native/Cargo.to
 
 ## Troubleshooting
 
-If a folder is inaccessible, check its permissions and drive availability. If a build fails, check the Visual Studio C++ workload, MSVC Rust target, Flutter installation and Inno Setup. Record native test failures with OS and filesystem details. do not infer successful recycling or installer behavior from a successful build alone.
+If a folder is inaccessible, check its permissions and drive availability. If a build fails, check the Visual Studio C++ workload, MSVC Rust target, Flutter installation and Inno Setup. Record native test failures with OS and filesystem details. Do not infer successful recycling or installer behavior from a successful build alone.
