@@ -55,6 +55,7 @@ class Review extends StatefulWidget {
 class _ReviewState extends State<Review> {
   String category = '', sort = 'Redundant', term = '', mode = 'Files';
   int offset = 0, requestId = 0;
+  String folderMode = 'Quick suggestions';
   List<Data> groups = [];
   final picked = <int, Data>{};
   final reasons = <int, String>{};
@@ -109,6 +110,10 @@ class _ReviewState extends State<Review> {
         'category': category,
         'sort': sort,
         'term': term,
+        if (mode == 'Folders') ...{
+          'exhaustive': folderMode != 'Quick suggestions',
+          'recursive': folderMode == 'Include subfolders',
+        },
       });
       if (!mounted || serial != requestId) return;
       setState(() {
@@ -908,6 +913,39 @@ class _ReviewState extends State<Review> {
             ],
           ),
         ),
+        if (mode == 'Folders')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 0, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                DropdownButton<String>(
+                  value: folderMode,
+                  onChanged: (value) {
+                    if (value == null || value == folderMode) return;
+                    setState(() => folderMode = value);
+                    fetch();
+                  },
+                  items: [
+                    for (final option in [
+                      'Quick suggestions',
+                      'All folder pairs',
+                      'Include subfolders',
+                    ])
+                      DropdownMenuItem(value: option, child: Text(option)),
+                  ],
+                ),
+                Text(switch (folderMode) {
+                  'All folder pairs' =>
+                    'Every pair sharing indexed files directly in each folder. Large scans can take longer.',
+                  'Include subfolders' =>
+                    'Every pair sharing indexed files across both trees. Ancestor and descendant pairs are skipped.',
+                  _ =>
+                    'Nearby matches among files directly in each folder. Choose All folder pairs for a full list.',
+                }),
+              ],
+            ),
+          ),
         if (isFiles)
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 4, 16, 12),
@@ -1127,7 +1165,7 @@ class _ReviewState extends State<Review> {
                 ] else if (mode == 'Folders')
                   const Expanded(
                     child: Text(
-                      'Suggestions use direct, indexed files. Compare trees to include subfolders.',
+                      'Use Compare for a fresh check before merging.',
                     ),
                   )
                 else if (mode == 'Photos' || mode == 'Media')

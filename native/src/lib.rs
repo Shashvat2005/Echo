@@ -1,5 +1,6 @@
 mod discovery;
 mod files;
+mod folder_index;
 mod folders;
 mod media;
 mod safety;
@@ -134,6 +135,7 @@ pub fn request(q: Value) -> Result<Value> {
         "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
         "media" => media::list(&db, id, &q),
         "preview" => similarity::preview(&db, id),
+        "folderMatches" if q["exhaustive"] == true => folder_index::list(&mut db, id, &q),
         "folderMatches" => discovery::list(&mut db, id, &q),
         "volume" => files::volume(string(&q, "path")?),
         "compareFiles" => files::compare(&q),

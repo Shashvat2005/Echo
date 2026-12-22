@@ -60,6 +60,11 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
     );
     let mode = q["mode"].as_str().unwrap_or("archive");
     let source_only = q["sourceOnly"] == true;
+    let copy_links = q["copyLinks"] == true;
+    ensure!(
+        !copy_links || cfg!(unix) && mode == "archive",
+        "Copying links requires archive-and-keep on macOS"
+    );
     ensure!(
         matches!(mode, "archive" | "free" | "clean") && (!source_only || mode == "archive"),
         "Source-only archives must keep the original"
@@ -126,7 +131,7 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
             discovered.contains_key(&p),
             "No supported project at the selected root"
         );
-        let mut tree = inventory(&p, discovered, true)?;
+        let mut tree = inventory(&p, discovered, true, copy_links)?;
         entries += tree.items.len();
         ensure!(
             entries <= MAX_ENTRIES && tree.total <= MAX_BYTES,
@@ -141,7 +146,7 @@ pub(super) fn prepare(db: &Connection, q: &Value) -> Result<Value> {
         tree.excluded = 0;
         let mut keys = BTreeMap::<String, (u64, String, bool)>::new();
         let mut review = vec![];
-        if mode == "archive" {
+        if mode == "archive" && !copy_links {
             for (key, indices) in dependencies::choices(&tree)? {
                 let approved = omit.remove(&key);
                 let mut bytes = 0;

@@ -40,6 +40,7 @@ class _VaultState extends State<ProjectVault> {
       hints = true,
       dragging = false,
       sourceOnly = false,
+      copyLinks = false,
       loading = false;
   int compression = 6, offset = 0, rowCount = 0, skipped = 0;
   String mode = 'archive', filter = 'All';
@@ -186,6 +187,7 @@ class _VaultState extends State<ProjectVault> {
     if (item != null) selected = {item['path'] as String};
     mode = 'archive';
     sourceOnly = false;
+    copyLinks = false;
     keep = {};
     omitPackages.clear();
     plan = null;
@@ -213,6 +215,7 @@ class _VaultState extends State<ProjectVault> {
       'mode': mode,
       'projects': selected.toList(),
       'sourceOnly': sourceOnly,
+      'copyLinks': copyLinks,
       'keep': keep.toList(),
       'omitPackages': omitPackages.toList(),
       'compression': compression,
@@ -534,6 +537,7 @@ class _VaultState extends State<ProjectVault> {
                 onChanged: (s) => setState(() {
                   mode = s!;
                   sourceOnly = false;
+                  copyLinks = false;
                   keep.clear();
                   omitPackages.clear();
                 }),
@@ -598,6 +602,30 @@ class _VaultState extends State<ProjectVault> {
                     ),
                   ],
                 ),
+                if (Platform.isMacOS &&
+                    mode == 'archive' &&
+                    projects.any(
+                      (item) =>
+                          selected.contains(item['path']) &&
+                          (item['warnings'] as List? ?? []).any(
+                            (w) => w.toString().startsWith('Contains links.'),
+                          ),
+                    ))
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: copyLinks,
+                    onChanged: (v) => setState(() {
+                      copyLinks = v!;
+                      omitPackages.clear();
+                    }),
+                    title: const Text(
+                      'Copy internal file links as regular files',
+                    ),
+                    subtitle: const Text(
+                      'Copies lose their link relationship. Links to other folders, external files or other links block archiving. Keep the original.',
+                    ),
+                  ),
                 if (mode == 'archive')
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,

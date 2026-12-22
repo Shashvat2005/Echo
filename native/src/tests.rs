@@ -1056,3 +1056,64 @@ fn vault_hiding_hints_preserves_real_components_and_incomplete_lockfiles() -> Re
     );
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn vault_explicit_internal_link_copies_never_create_or_follow_links() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let root = t.path().join("node");
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    fs::create_dir_all(root.join("node_modules/.bin"))?;
+    fs::create_dir_all(root.join("node_modules/tool"))?;
+    fs::write(root.join("package.json"), "{}")?;
+    fs::write(root.join("node_modules/tool/cli.js"), "generated")?;
+    let link = root.join("node_modules/.bin/cli");
+    symlink("../tool/cli.js", &link)?;
+    let mut q = json!({"db":db,"projects":[root],"cmd":"vaultPlan","destination":t.path()});
+    assert!(request(q.clone()).is_err());
+    q["copyLinks"] = json!(true);
+    let plan = request(q.clone())?;
+    let zip = send(
+        db,
+        json!({"cmd":"vaultRun","token":plan["token"],"confirmed":true}),
+    );
+    let dest = t.path().join("restored");
+    fs::create_dir(&dest)?;
+    let path = string(&zip["results"][0], "path")?;
+    send(
+        db,
+        json!({"cmd":"vaultRestore","path":path,"destination":dest}),
+    );
+    let copy = dest.join("node/node_modules/.bin/cli");
+    assert!(!copy.is_symlink() && link.is_symlink());
+    assert_eq!(fs::read(&copy)?, b"generated");
+    for mode in ["clean", "free"] {
+        q["mode"] = json!(mode);
+        assert!(request(q.clone()).is_err());
+    }
+    q["mode"] = json!("archive");
+    for target in [
+        "node_modules/.bin/cli",
+        "node_modules/tool",
+        "../index.sqlite",
+        "missing",
+        "/tmp",
+    ] {
+        let test = root.join("test-link");
+        symlink(target, &test)?;
+        assert!(request(q.clone()).is_err(), "{target}");
+        fs::rename(test, t.path().join(safety::token().to_string()))?;
+    }
+    let stale = request(q)?;
+    fs::rename(&link, t.path().join("old-link"))?;
+    symlink("../tool/cli.js", &link)?;
+    let result = send(
+        db,
+        json!({"cmd":"vaultRun","token":stale["token"],"confirmed":true}),
+    );
+    assert!(result["results"][0]["error"].is_string());
+    Ok(())
+}

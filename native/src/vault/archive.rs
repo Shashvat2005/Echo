@@ -96,7 +96,7 @@ fn pump(mut r: impl Read, mut w: impl Write, size: u64) -> Result<String> {
     Ok(h.finalize().to_hex().to_string())
 }
 pub(super) fn source(tree: &Tree, i: &Item) -> Result<File> {
-    let path = tree.root.join(&i.path);
+    let path = tree.root.join(i.copy_from.as_ref().unwrap_or(&i.path));
     let name = text(&path)?;
     for p in path.ancestors().take_while(|p| *p != tree.root) {
         ensure!(
@@ -117,7 +117,7 @@ pub(super) fn digest(tree: &Tree, i: &Item) -> Result<String> {
 }
 pub(super) fn unchanged(tree: &Tree, rehash: bool) -> Result<()> {
     stage("Rechecking original files", tree.items.len() as u64);
-    let fresh = inventory(&tree.root, tree.projects.clone(), true)?;
+    let fresh = inventory(&tree.root, tree.projects.clone(), true, tree.copy_links)?;
     ensure!(
         fresh.identity == tree.identity
             && tree.root_stamp == fresh.root_stamp
@@ -129,6 +129,8 @@ pub(super) fn unchanged(tree: &Tree, rehash: bool) -> Result<()> {
         ensure!(
             a.path == b.path
                 && a.stamp == b.stamp
+                && a.copy_from == b.copy_from
+                && a.link_stamp == b.link_stamp
                 && a.mode == b.mode
                 && a.directory == b.directory
                 && a.metadata_loss == b.metadata_loss,

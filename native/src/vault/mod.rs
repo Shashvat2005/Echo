@@ -304,6 +304,10 @@ struct Item {
     id: String,
     #[serde(skip)]
     metadata_loss: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    copy_from: Option<String>,
+    #[serde(skip)]
+    link_stamp: String,
     #[serde(skip)]
     category: String,
     #[serde(skip)]
@@ -324,6 +328,7 @@ struct Tree {
     root: PathBuf,
     identity: (u64, u64),
     root_stamp: String,
+    copy_links: bool,
     items: Vec<Item>,
     projects: BTreeMap<PathBuf, rules::Detection>,
     warnings: BTreeSet<String>,
@@ -559,16 +564,48 @@ fn classification(
     Ok((bucket, None, None))
 }
 
+// Resolve only lexical paths into the already inventoried regular files.
+// Never open the link itself or canonicalize a user-supplied target.
+fn link_name(root: &Path, path: &Path) -> Result<String> {
+    use std::path::Component;
+    let mut rel = path.strip_prefix(root)?.parent().unwrap().to_path_buf();
+    let mut normal = false;
+    let raw = fs::read_link(path)?;
+    ensure!(
+        !text(&raw)?.ends_with('/') && !text(&raw)?.ends_with("/."),
+        "Directory link"
+    );
+    for c in raw.components() {
+        match c {
+            Component::CurDir => (),
+            Component::Normal(n) => {
+                normal = true;
+                rel.push(n);
+            }
+            Component::ParentDir if !normal && rel.pop() => (),
+            _ => bail!("Only relative, internal file links can be copied"),
+        }
+    }
+    let target = relative(root, &root.join(rel))?;
+    portable(&target)?;
+    ensure!(
+        !target.split('/').any(|p| p.eq_ignore_ascii_case(".git")),
+        "Git metadata link"
+    );
+    Ok(target)
+}
 fn inventory(
     root: &Path,
     projects: BTreeMap<PathBuf, rules::Detection>,
     strict: bool,
+    copy_links: bool,
 ) -> Result<Tree> {
     let identity = files::directory_identity(root)?;
     let root_stamp = files::inspected(text(root)?, &fs::symlink_metadata(root)?)?.stamp;
     let mut warnings = BTreeSet::from([REPRO.to_owned()]);
     let mut blocked = false;
     let mut items = Vec::new();
+    let mut links = Vec::new();
     let mut bytes = 0usize;
     let mut names = HashSet::new();
     let mut total = 0u64;
@@ -629,6 +666,32 @@ fn inventory(
         let path = entry.path();
         let file_name = entry.file_name().to_string_lossy();
         nested_git |= file_name.eq_ignore_ascii_case(".git");
+        if entry.file_type().is_symlink() && !managed(&file_name) && !file_name.ends_with(".icloud")
+        {
+            if !strict {
+                warnings.insert("Contains links. Only internal file links can be copied as regular files with explicit approval.".into());
+                blocked = true;
+                continue;
+            }
+            ensure!(
+                copy_links && cfg!(unix),
+                "Link found. Review the internal file link option or keep this project intact."
+            );
+            let rel = relative(root, path)?;
+            let stamp = files::inspected(text(path)?, &fs::symlink_metadata(path)?)?.stamp;
+            let target = link_name(root, path)?;
+            bytes += rel.len() + target.len();
+            ensure!(
+                items.len() + links.len() < MAX_ENTRIES
+                    && bytes <= MAX_NAMES
+                    && entry.depth() < MAX_DEPTH
+                    && names.insert(portable(&rel)?)
+                    && !rel.split('/').any(|p| p.eq_ignore_ascii_case(".git")),
+                "Unsafe or excessive file links"
+            );
+            links.push((rel, target, stamp));
+            continue;
+        }
         if managed(&file_name)
             || file_name.ends_with(".icloud")
             || entry.file_type().is_symlink()
@@ -660,7 +723,9 @@ fn inventory(
         let rel = relative(root, path)?;
         bytes += rel.len();
         ensure!(
-            items.len() < MAX_ENTRIES && bytes <= MAX_NAMES && entry.depth() < MAX_DEPTH,
+            items.len() + links.len() < MAX_ENTRIES
+                && bytes <= MAX_NAMES
+                && entry.depth() < MAX_DEPTH,
             "Project exceeds the safe inventory limit. Select a smaller component."
         );
         if strict {
@@ -738,6 +803,8 @@ fn inventory(
             stamp: e.stamp,
             id: e.identity,
             metadata_loss,
+            copy_from: None,
+            link_stamp: String::new(),
             category: category.into(),
             artifact,
             reason,
@@ -750,6 +817,40 @@ fn inventory(
         if p.files.is_multiple_of(100) {
             p.path = text(path)?.into();
         }
+    }
+    if !links.is_empty() {
+        let mut regular = BTreeMap::new();
+        for (index, item) in items.iter().enumerate().filter(|(_, i)| !i.directory) {
+            regular.insert(item.path.clone(), index);
+        }
+        for (rel, target, stamp) in links {
+            check()?;
+            let Some(&index) = regular.get(&target) else {
+                bail!(
+                    "Link target must be an inventoried regular file. Chains and directory links are unsupported."
+                );
+            };
+            let original = &mut items[index];
+            if original.reason.take().is_some() {
+                excluded -= original.size;
+            }
+            let mut copy = original.clone();
+            copy.sensitive |= sensitive(&rel);
+            if copy.sensitive {
+                warnings.insert(SECRET.into());
+            }
+            copy.category = "Internal link copy".into();
+            copy.artifact = None;
+            copy.path = rel;
+            copy.copy_from = Some(target);
+            copy.link_stamp = stamp;
+            total = total
+                .checked_add(copy.size)
+                .ok_or_else(|| anyhow::anyhow!("Size overflow"))?;
+            items.push(copy);
+        }
+        blocked = true;
+        warnings.insert("Internal file links become independent copies. Logical totals include those bytes. Keep the original for link semantics.".into());
     }
     if nested_git && !git {
         for i in &mut items {
@@ -768,6 +869,7 @@ fn inventory(
         root: root.to_owned(),
         identity,
         root_stamp,
+        copy_links,
         items,
         projects,
         warnings,
@@ -841,7 +943,7 @@ fn discover(q: &Value) -> Result<Value> {
             .take_while(|(p, _)| p.starts_with(root))
             .map(|(p, d)| (p.clone(), d.clone()))
             .collect();
-        let tree = match inventory(root, group, false) {
+        let tree = match inventory(root, group, false, false) {
             Ok(tree) => tree,
             Err(e) if CANCEL.load(Relaxed) || found.len() == 1 => return Err(e),
             Err(_) => {
