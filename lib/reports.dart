@@ -4,7 +4,7 @@ import 'dart:io';
 /// Writes [groups] to a new local report file in CSV, JSON, or HTML format.
 ///
 /// The output is created exclusively, so an existing file is never replaced.
-/// Data is consumed incrementally; only the current group is held in memory.
+/// Data is consumed incrementally; large groups can span multiple chunks.
 Future<void> writeReport(
   File output,
   String format,
@@ -38,11 +38,37 @@ Future<void> writeReport(
       case 'json':
         sink.write('[');
         var first = true;
+        int seen = 0;
+        Object? openId;
         await for (final group in groups) {
-          if (!first) sink.write(',');
-          sink.write(jsonEncode(group));
-          first = false;
+          final files = group['files'] as List;
+          final start = group['memberOffset'] ?? 0;
+          if (start == 0) {
+            if (seen != 0) throw StateError('Truncated report group');
+            if (!first) sink.write(',');
+            first = false;
+            final meta = {...group}
+              ..remove('files')
+              ..remove('memberOffset');
+            openId = meta['id'];
+            final encoded = jsonEncode(meta);
+            sink.write(encoded.substring(0, encoded.length - 1));
+            if (meta.isNotEmpty) sink.write(',');
+            sink.write('"files":[');
+          } else if (start != seen || group['id'] != openId) {
+            throw StateError('Unexpected report page');
+          }
+          for (final file in files) {
+            if (seen > 0) sink.write(',');
+            sink.write(jsonEncode(file));
+            seen++;
+          }
+          if (seen == (group['copies'] ?? files.length)) {
+            sink.write(']}');
+            seen = 0;
+          }
         }
+        if (seen != 0) throw StateError('Incomplete report');
         sink.write(']');
         break;
       case 'html':
@@ -89,7 +115,7 @@ code { overflow-wrap: anywhere; }
     await sink.close();
   } catch (_) {
     await sink.close();
-    await output.delete();
+    // Do not unlink a path that another process could have replaced.
     rethrow;
   }
 }

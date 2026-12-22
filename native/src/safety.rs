@@ -1,8 +1,8 @@
 use super::*;
 use files::*;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, HashSet},
     path::Path,
     sync::atomic::AtomicU64,
 };
@@ -22,6 +22,50 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 pub fn token() -> u64 {
     NEXT.fetch_add(1, Relaxed)
 }
+/// Older Echo instances may have stale confirmations. Serialize writes and
+/// startup recovery for a database without blocking read-only history queries.
+pub fn operation_lock(db_path: &str) -> Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(format!("{db_path}.operations"))?;
+    file.try_lock()
+        .map_err(|_| anyhow::anyhow!("Another Echo operation is active"))?;
+    Ok(file)
+}
+
+pub fn allow_write(db: &Connection, path: &Path) -> Result<()> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM preferences WHERE name='protected'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(raw) = raw {
+        let roots: Vec<String> = serde_json::from_str(&raw)?;
+        let lower = path.to_string_lossy().to_lowercase();
+        for root in roots {
+            ensure!(
+                !Path::new(&lower).starts_with(root.to_lowercase()),
+                "This folder is protected in Preferences"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn live(path: &str, stamp: &str) -> Result<Entry> {
+    safe_path(Path::new(path))?;
+    let e = inspect(path)?;
+    ensure!(
+        e.stamp == stamp,
+        "Changed since scan. Rescan before cleanup."
+    );
+    Ok(e)
+}
 pub fn plan(db: &Connection, id: i64, q: &Value) -> Result<Value> {
     *PLAN.lock().unwrap() = None;
     let requested: Vec<i64> = serde_json::from_value(q["selected"].clone())?;
@@ -36,50 +80,39 @@ pub fn plan(db: &Connection, id: i64, q: &Value) -> Result<Value> {
             == "Complete",
         "Incomplete scan"
     );
-    let mut groups = BTreeSet::<i64>::new();
-    for f in &selected {
-        groups.insert(db.query_row(
-            "SELECT gid FROM files WHERE id=? AND scan=? AND gid IS NOT NULL",
-            params![f, id],
-            |r| r.get(0),
-        )?);
+    // Resolve only selected targets plus one unselected survivor per group.
+    // Keep ordering deterministic and avoid materializing a million-member set.
+    let mut groups = BTreeMap::<i64, Vec<(Entry, String)>>::new();
+    let mut lookup = db.prepare_cached(
+        "SELECT gid,path,stamp,hash FROM files WHERE id=? AND scan=? AND gid IS NOT NULL",
+    )?;
+    for key in requested {
+        check()?;
+        let (group, path, stamp, hash): (i64, String, String, String) = lookup
+            .query_row(params![key, id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?;
+        allow_write(db, Path::new(&path))?;
+        let e = live(&path, &stamp)?;
+        ensure!(e.links == 1, "Hard-linked files cannot be removed");
+        groups.entry(group).or_default().push((e, hash));
     }
     let mut actions = vec![];
     let mut rows = vec![];
-    for group in groups {
+    for (group, targets) in groups {
         let mut stmt = db.prepare_cached(
-            "SELECT id,path,stamp,hash FROM files WHERE gid=? AND scan=? ORDER BY path",
+            "SELECT id,path,stamp FROM files WHERE gid=? AND scan=? ORDER BY path,id",
         )?;
-        let members = stmt
-            .query_map(params![group, id], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut survivors = vec![];
-        let mut targets = vec![];
-        for (key, path, stamp, hash) in members {
+        let mut candidates = stmt.query(params![group, id])?;
+        let keeper = loop {
             check()?;
-            safe_path(Path::new(&path))?;
-            let e = inspect(&path)?;
-            ensure!(
-                e.stamp == stamp,
-                "Changed since scan. Rescan before cleanup."
-            );
-            if selected.contains(&key) {
-                ensure!(e.links == 1, "Hard-linked files cannot be removed");
-                targets.push((e, hash));
-            } else {
-                survivors.push(e)
+            let row = candidates
+                .next()?
+                .ok_or_else(|| anyhow::anyhow!("Keep at least one copy in every group"))?;
+            if !selected.contains(&row.get::<_, i64>(0)?) {
+                break live(&row.get::<_, String>(1)?, &row.get::<_, String>(2)?)?;
             }
-        }
-        let keeper = survivors
-            .first()
-            .ok_or_else(|| anyhow::anyhow!("Keep at least one copy in every group"))?;
+        };
         for (target, hash) in targets {
             rows.push(json!({"path":target.path,"other":keeper.path,"size":target.size,"action":"Recycle"}));
             actions.push(Action {
@@ -141,6 +174,7 @@ pub fn confirm(db: &Connection, q: &Value, recycle: impl Fn(&str) -> Result<()>)
         let path = &a.target.path;
         progress().path = path.clone();
         if journal(db, "Recycle", path, &a.keeper.path, || {
+            allow_write(db, Path::new(path))?;
             equal(&a.target, &a.keeper, Some(&a.hash))?;
             recycle(path)
         })? {

@@ -5,7 +5,7 @@ pub fn open(path: &str) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-16384; PRAGMA temp_store=FILE;")?;
     let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-    ensure!(version <= 2, "Newer database version");
+    ensure!(version <= 3, "Newer database version");
     if version == 0 {
         db.execute_batch(include_str!("schema.sql"))?;
     }
@@ -16,6 +16,14 @@ pub fn open(path: &str) -> Result<Connection> {
  CREATE INDEX media_results ON media_pairs(scan,distance);
  CREATE TABLE preferences(name TEXT PRIMARY KEY,value TEXT);
  PRAGMA user_version=2; COMMIT;")?;
+    }
+    if version < 3 {
+        db.execute_batch(
+            "BEGIN IMMEDIATE;
+        CREATE INDEX member_paths ON files(gid,path,id);
+        DROP INDEX members;
+        PRAGMA user_version=3; COMMIT;",
+        )?;
     }
     Ok(db)
 }
@@ -44,9 +52,34 @@ pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
             )?;
         }
         "preference" => {
+            let name = string(q, "name")?;
+            let mut value = q["value"].clone();
+            if name == "protected" {
+                let prior: Vec<String> = serde_json::from_str(&db.query_row(
+                    "SELECT coalesce((SELECT value FROM preferences WHERE name='protected'),'[]')",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )?)?;
+                let paths: Vec<String> = serde_json::from_value(value)?;
+                let mut stored = std::collections::BTreeSet::new();
+                for path in paths {
+                    if prior.contains(&path) {
+                        stored.insert(path);
+                        continue;
+                    }
+                    let p = std::fs::canonicalize(path)?;
+                    ensure!(p.is_dir(), "Choose a folder");
+                    stored.insert(
+                        p.to_str()
+                            .ok_or_else(|| anyhow::anyhow!("Unsupported folder path"))?
+                            .to_owned(),
+                    );
+                }
+                value = json!(stored);
+            }
             db.execute(
                 "INSERT OR REPLACE INTO preferences VALUES(?,?)",
-                params![string(q, "name")?, q["value"].to_string()],
+                params![name, value.to_string()],
             )?;
         }
         "profile" => {
@@ -159,14 +192,53 @@ pub fn groups(db: &Connection, id: i64, q: &Value) -> Result<Value> {
         },
     )?;
     for g in &mut items {
-        let rows = collect(
-            db,
-            &format!("SELECT {FIELDS} FROM files WHERE gid=? ORDER BY path"),
-            [g["id"].as_i64()],
-            file_json,
-        )?;
-        g["category"] = rows[0]["category"].clone();
+        let rows = page(db, id, g["id"].as_i64().unwrap(), None, false)?;
+        g["category"] = rows
+            .first()
+            .ok_or_else(|| anyhow::anyhow!("Empty duplicate group"))?["category"]
+            .clone();
         g["files"] = Value::Array(rows);
     }
     Ok(json!({"groups":items}))
+}
+
+const PAGE: usize = 100;
+fn page(
+    db: &Connection,
+    scan: i64,
+    group: i64,
+    bound: Option<(&str, i64)>,
+    back: bool,
+) -> Result<Vec<Value>> {
+    let cmp = if back { "<" } else { ">" };
+    let order = if back { "DESC" } else { "ASC" };
+    let (path, key) = bound.unwrap_or(("", 0));
+    let mut rows = collect(
+        db,
+        &format!(
+            "SELECT {FIELDS} FROM files WHERE scan=? AND gid=? AND (path,id){cmp}(?,?) ORDER BY path {order},id {order} LIMIT {PAGE}"
+        ),
+        params![scan, group, path, key],
+        file_json,
+    )?;
+    if back {
+        rows.reverse();
+    }
+    Ok(rows)
+}
+pub fn members(db: &Connection, scan: i64, q: &Value) -> Result<Value> {
+    let gid = q["group"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("Missing group"))?;
+    let anchor = q["anchor"]
+        .as_i64()
+        .ok_or_else(|| anyhow::anyhow!("Missing cursor"))?;
+    let path: String = db.query_row(
+        "SELECT path FROM files WHERE id=? AND scan=? AND gid=?",
+        params![anchor, scan, gid],
+        |r| r.get(0),
+    )?;
+    let rows = page(db, scan, gid, Some((&path, anchor)), q["back"] == true)?;
+    ensure!(!rows.is_empty(), "Group changed. Refresh the scan.");
+    Ok(json!({"files":rows}))
 }

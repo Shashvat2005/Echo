@@ -135,6 +135,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             ));
         }
         ensure!(!protected(&to), "Protected destination");
+        safety::allow_write(db, &to)?;
         rows.push(json!({"path":e.path,"other":to,"action":if i==1{"Copy"}else{"Keep both"}}));
         items.push(CopyItem {
             source: e,
@@ -207,7 +208,10 @@ fn apply(db: &Connection, q: &Value) -> Result<Value> {
             "Merge",
             &item.source.path,
             item.to.to_str().unwrap(),
-            || copy(&m.root, item),
+            || {
+                safety::allow_write(db, &item.to)?;
+                copy(&m.root, item)
+            },
         )? {
             completed += 1;
         }

@@ -84,13 +84,23 @@ pub fn request(q: Value) -> Result<Value> {
         phase: "Preparing".into(),
         ..Default::default()
     };
-    let mut db = store::open(string(&q, "db")?)?;
+    let path = string(&q, "db")?;
+    let _operation = if matches!(
+        cmd,
+        "init" | "scan" | "confirm" | "merge" | "preference" | "clear"
+    ) {
+        Some(safety::operation_lock(path)?)
+    } else {
+        None
+    };
+    let mut db = store::open(path)?;
     let id = q["id"].as_i64().unwrap_or_default();
     match cmd {
         "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
         "media" => media::list(&db, id, &q),
         "preview" => similarity::preview(&db, id),
         "groups" => store::groups(&db, id, &q),
+        "members" => store::members(&db, id, &q),
         "overview" => store::overview(&db, id),
         "plan" => safety::plan(&db, id, &q),
         "confirm" => safety::confirm(&db, &q, safety::trash),

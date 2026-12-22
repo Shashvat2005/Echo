@@ -65,7 +65,11 @@ pub fn run(db: &mut Connection, mut o: Options) -> Result<Value> {
         [serde_json::to_string(&o)?],
     )?;
     let id = db.last_insert_rowid();
+    // Also interrupt long grouping and cache statements, then turn the hook
+    // off before recording the terminal scan state.
+    db.progress_handler(8192, Some(|| check().is_err()))?;
     let result = execute(db, id, &o);
+    db.progress_handler(0, None::<fn() -> bool>)?;
     if !db.is_autocommit() {
         db.execute_batch("ROLLBACK")?;
     }

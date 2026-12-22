@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -240,7 +241,24 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     }
   }
 
+  Future<void> preference(String name, dynamic value) async {
+    try {
+      final updated = await engine.call({
+        'cmd': 'preference',
+        'name': name,
+        'value': value,
+      });
+      if (mounted) setState(() => library = updated);
+    } catch (e) {
+      notify('$e');
+    }
+  }
+
   Widget settings() {
+    final protected = List<String>.from(
+      library['preferences']?['protected'] ?? [],
+    );
+
     return ListView(
       padding: const EdgeInsets.all(28),
       children: [
@@ -271,6 +289,57 @@ class _WorkspaceState extends ConsumerState<Workspace> {
           ),
         ),
         const SizedBox(height: 28),
+        const Divider(),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Protected folders'),
+          subtitle: const Text(
+            'Scan these locations, but prevent recycling files or merging into them.',
+          ),
+          trailing: OutlinedButton(
+            onPressed: () async {
+              final folder = await getDirectoryPath();
+              if (folder != null) {
+                await preference('protected', [...protected, folder]);
+              }
+            },
+            child: const Text('Protect folder'),
+          ),
+        ),
+        for (final path in protected)
+          ListTile(
+            leading: const Icon(Icons.lock_outline),
+            title: Text(path),
+            trailing: IconButton(
+              tooltip: 'Remove protection',
+              icon: const Icon(Icons.close),
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (ctx) => AlertDialog(
+                    title: const Text('Remove folder protection?'),
+                    content: Text(path),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(ctx, false),
+                        child: const Text('Cancel'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(ctx, true),
+                        child: const Text('Remove protection'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await preference(
+                    'protected',
+                    protected.where((entry) => entry != path).toList(),
+                  );
+                }
+              },
+            ),
+          ),
         const Divider(),
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -356,6 +425,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       notify: notify,
       onFinished: () {
         load(result!['options']);
+        setState(() => result = null);
         refresh();
       },
     ),

@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'package:echo/reports.dart';
 import 'dart:io';
 import 'package:echo/engine.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,4 +23,47 @@ void main() {
     expect(output['groups'], 1);
     expect((await engine.export(output['id']).single)['copies'], 2);
   });
+
+  test(
+    'large groups page in both directions and stream one valid JSON group',
+    () async {
+      final temp = await Directory.systemTemp.createTemp('echo-page-');
+      addTearDown(() => temp.delete(recursive: true));
+      final root = await Directory('${temp.path}/source').create();
+      for (int i = 0; i < 203; i++) {
+        await File('${root.path}/file-$i').writeAsString('all the same');
+      }
+      final engine = Engine('${temp.path}/sample.sqlite');
+      final scan = await engine.call({
+        'cmd': 'scan',
+        'options': {
+          'roots': [root.path],
+        },
+      });
+      final chunks = await engine.export(scan['id']).toList();
+      expect(chunks.map((c) => c['files'].length), [100, 100, 3]);
+      final prev = await engine.call({
+        'cmd': 'members',
+        'id': scan['id'],
+        'group': chunks.last['id'],
+        'anchor': chunks.last['files'].first['id'],
+        'back': true,
+      });
+      expect(prev['files'], chunks[1]['files']);
+      final report = File('${temp.path}/review.json');
+      await writeReport(report, 'json', engine.export(scan['id']));
+      final groups = jsonDecode(await report.readAsString()) as List;
+      final entries = groups.single['files'] as List;
+      expect(entries.map((f) => f['id']).toSet(), hasLength(203));
+      final plan = await engine.call({
+        'cmd': 'plan',
+        'id': scan['id'],
+        'selected': entries.take(202).map((f) => f['id']).toList(),
+      });
+      expect(
+        (plan['rows'] as List).every((r) => r['other'] == entries.last['path']),
+        isTrue,
+      );
+    },
+  );
 }

@@ -375,6 +375,30 @@ class _ReviewState extends State<Review> {
     );
   }
 
+  Future<void> changeMembers(Data group, bool back) async {
+    final old = files(group);
+    final serial = ++requestId;
+    try {
+      final result = await widget.engine.call({
+        'cmd': 'members',
+        'id': id,
+        'group': group['id'],
+        'anchor': (back ? old.first : old.last)['id'],
+        'back': back,
+      });
+      if (!mounted || serial != requestId) return;
+      setState(() {
+        group['files'] = result['files'];
+        group['memberOffset'] =
+            (group['memberOffset'] ?? 0) +
+            (back ? -files(group).length : old.length);
+        focus = files(group).first;
+      });
+    } catch (e) {
+      widget.notify('$e');
+    }
+  }
+
   Widget matches() {
     final c = Theme.of(context).colorScheme;
     final flat = <({Data group, Data? file})>[
@@ -390,12 +414,35 @@ class _ReviewState extends State<Review> {
         final g = flat[i].group;
         final f = flat[i].file;
         if (f == null) {
+          final int start = g['memberOffset'] ?? 0;
+          final end = start + files(g).length;
           return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
             color: c.surfaceContainerLow,
-            child: Text(
-              "${g['copies']} copies   ·   ${space(g['size'])} each",
-              style: Theme.of(context).textTheme.labelLarge,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    "${g['copies']} copies   ·   ${space(g['size'])} each",
+                    style: Theme.of(context).textTheme.labelLarge,
+                  ),
+                ),
+                if (g['copies'] > files(g).length) ...[
+                  IconButton(
+                    tooltip: 'Previous copies',
+                    onPressed: start == 0 ? null : () => changeMembers(g, true),
+                    icon: const Icon(Icons.chevron_left),
+                  ),
+                  Text('${start + 1}–$end'),
+                  IconButton(
+                    tooltip: 'More copies',
+                    onPressed: end == g['copies']
+                        ? null
+                        : () => changeMembers(g, false),
+                    icon: const Icon(Icons.chevron_right),
+                  ),
+                ],
+              ],
             ),
           );
         }

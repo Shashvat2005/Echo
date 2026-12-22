@@ -242,3 +242,84 @@ fn interrupted_history_and_profiles() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn protection_and_concurrent_instances_fail_closed() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let (a, b) = (t.path().join("keep"), t.path().join("work"));
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    fs::write(a.join("one"), "text")?;
+    fs::write(b.join("two"), "text")?;
+    fs::write(a.join("new"), "unique")?;
+    scan(db, json!([a, b]));
+    let g = groups(db, 1);
+    let cmd = json!({"cmd":"plan","db":db,"id":1,"selected":[g[0]["files"][1]["id"]]});
+    let plan = request(cmd.clone())?;
+    let mp = send(db, json!({"cmd":"mergePlan","left":a,"right":b}));
+    send(
+        db,
+        json!({"cmd":"preference","name":"protected","value":[b]}),
+    );
+    let confirm = json!({"cmd":"confirm","db":db,"confirmed":true,"token":plan["token"]});
+    let conn = store::open(db)?;
+    let outcome = safety::confirm(&conn, &confirm, |_| {
+        panic!("protected target reached recycler")
+    })?;
+    assert_eq!(outcome["completed"], 0);
+    assert!(request(cmd).is_err());
+    let merge = send(
+        db,
+        json!({"cmd":"merge","confirmed":true,"token":mp["token"]}),
+    );
+    assert_eq!(merge["completed"], 0);
+    assert!(!b.join("new").exists());
+    assert!(b.join("two").exists());
+    let _held = safety::operation_lock(db)?;
+    assert!(request(json!({"cmd":"init","db":db})).is_err());
+    Ok(())
+}
+#[test]
+fn cancellation_before_next_file_and_replaced_survivor() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("set");
+    fs::create_dir(&p)?;
+    for name in ["a", "b", "c"] {
+        fs::write(p.join(name), "same")?;
+    }
+    scan(db, json!([p]));
+    let g = groups(db, 1);
+    let members = g[0]["files"].as_array().unwrap();
+    let command = json!({"cmd":"plan","id":1,"selected":[members[0]["id"],members[1]["id"]]});
+    let conn = store::open(db)?;
+    let q = |v: &Value| json!({"db":db,"confirmed":true,"token":v["token"]});
+    let stale = send(db, command.clone());
+    fs::rename(p.join("c"), p.join("elsewhere"))?;
+    fs::write(p.join("c"), "same")?;
+    assert_eq!(
+        safety::confirm(&conn, &q(&stale), |_| panic!("replaced keeper"))?["completed"],
+        0
+    );
+    scan(db, json!([p]));
+    let g = groups(db, 2);
+    let members = g[0]["files"].as_array().unwrap();
+    let plan = send(
+        db,
+        json!({"cmd":"plan","id":2,"selected":[members[0]["id"],members[1]["id"]]}),
+    );
+    let out = safety::confirm(&conn, &q(&plan), |s| {
+        fs::rename(s, t.path().join("quarantine"))?;
+        request(json!({"cmd":"cancel"}))?;
+        Ok(())
+    })?;
+    assert_eq!(out["completed"], 1);
+    assert_eq!(out["remaining"], 1);
+    assert_eq!(fs::read_dir(&p)?.count(), 3);
+    Ok(())
+}

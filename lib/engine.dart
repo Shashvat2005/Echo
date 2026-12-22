@@ -46,7 +46,25 @@ class Engine {
     for (int offset = 0; ; offset += 30) {
       final page = await call({'cmd': 'groups', 'id': id, 'offset': offset});
       final groups = (page['groups'] as List).cast<Data>();
-      yield* Stream.fromIterable(groups);
+      for (final group in groups) {
+        var chunk = (group['files'] as List).cast<Data>();
+        var sent = 0;
+        while (true) {
+          yield {...group, 'files': chunk, 'memberOffset': sent};
+          sent += chunk.length;
+          if (sent == group['copies']) break;
+          if (chunk.isEmpty || sent > group['copies']) {
+            throw StateError('Incomplete group');
+          }
+          final next = await call({
+            'cmd': 'members',
+            'id': id,
+            'group': group['id'],
+            'anchor': chunk.last['id'],
+          });
+          chunk = (next['files'] as List).cast<Data>();
+        }
+      }
       if (groups.length < 30) return;
     }
   }
