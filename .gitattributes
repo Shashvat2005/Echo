@@ -7,3 +7,7 @@
 *.icns binary
 *.ttf binary
 *.woff2 binary
+/windows/** export-ignore
+/tool/windows.iss export-ignore
+/tool/WindowsBuild.ps1 export-ignore
+/tool/WindowsSmoke.ps1 export-ignore
