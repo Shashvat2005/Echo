@@ -1,8 +1,8 @@
 use super::*;
 use files::*;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension, params};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -16,11 +16,19 @@ struct CopyItem {
 }
 struct Merge {
     token: u64,
-    db: String,
     root: PathBuf,
-    items: Vec<CopyItem>,
+    identity: (u64, u64),
+    count: usize,
 }
-static MERGE: Mutex<Option<Merge>> = Mutex::new(None);
+impl Merge {
+    fn check_destination(&self) -> Result<()> {
+        ensure!(
+            directory_identity(&self.root)? == self.identity,
+            "The destination folder changed. Preview the merge again."
+        );
+        Ok(())
+    }
+}
 
 // SQLite owns a private temporary file for the active preview. Do not send
 // an unbounded vector of paths through the JSON bridge on every page change.
@@ -28,19 +36,35 @@ struct Preview {
     token: u64,
     db: String,
     rows: Connection,
-    merging: bool,
+    merge: Option<Merge>,
     counts: BTreeMap<String, usize>,
 }
 static PREVIEW: Mutex<Option<Preview>> = Mutex::new(None);
 impl Preview {
-    fn new(q: &Value) -> Result<Self> {
+    fn new(q: &Value, destination: &Path) -> Result<Self> {
         let rows = Connection::open("")?;
-        rows.execute_batch("PRAGMA cache_size=-4096; CREATE TABLE preview(kind TEXT,a TEXT,b TEXT);CREATE INDEX by_kind ON preview(kind); BEGIN")?;
+        rows.execute_batch(
+            "PRAGMA cache_size=-4096;
+            CREATE TABLE preview(kind TEXT, a TEXT, b TEXT);
+            CREATE INDEX by_kind ON preview(kind);
+            CREATE TABLE actions(source TEXT, digest TEXT, destination TEXT);
+            BEGIN",
+        )?;
+        let merge = if q["cmd"] == "mergePlan" {
+            Some(Merge {
+                root: destination.to_owned(),
+                identity: directory_identity(destination)?,
+                token: safety::token(),
+                count: 0,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             token: safety::token(),
             db: string(q, "db")?.to_owned(),
             rows,
-            merging: q["cmd"] == "mergePlan",
+            merge,
             counts: BTreeMap::new(),
         })
     }
@@ -52,6 +76,13 @@ impl Preview {
         for key in [kind, "All"] {
             *self.counts.entry(key.into()).or_default() += 1;
         }
+        Ok(())
+    }
+    fn add_copy(&mut self, source: &Entry, digest: &str, destination: &str) -> Result<()> {
+        self.rows
+            .prepare_cached("INSERT INTO actions VALUES(?,?,?)")?
+            .execute(params![serde_json::to_string(source)?, digest, destination])?;
+        self.merge.as_mut().unwrap().count += 1;
         Ok(())
     }
     fn page(&self, filter: &str, offset: i64) -> Result<Value> {
@@ -68,7 +99,7 @@ impl Preview {
             |row| {
                 let (kind, a, b): (String, String, String) =
                     (row.get(0)?, row.get(1)?, row.get(2)?);
-                Ok(if self.merging {
+                Ok(if self.merge.is_some() {
                     json!({"path":a,"other":b,"action":kind})
                 } else {
                     json!({"left":a,"right":b})
@@ -80,7 +111,7 @@ impl Preview {
         )
     }
     fn publish(self, extra: Value) -> Result<Value> {
-        self.rows.execute_batch("COMMIT")?;
+        self.rows.execute_batch("COMMIT; PRAGMA query_only=ON")?;
         let mut out = self.page("All", 0)?;
         out.as_object_mut()
             .unwrap()
@@ -90,12 +121,11 @@ impl Preview {
     }
 }
 
-fn contents(root: &Path) -> Result<Vec<(Entry, String)>> {
-    let mut entries = vec![];
-    for d in WalkDir::new(root)
-        .follow_root_links(false)
-        .sort_by_file_name()
-    {
+// Sort by path in a private index. Sorting the walk itself buffers every
+// sibling in a flat directory. Keep both that and the copy plan off the heap.
+fn contents(root: &Path, mut store: impl FnMut(&Entry, &str) -> Result<()>) -> Result<usize> {
+    let mut count = 0;
+    for d in WalkDir::new(root).follow_root_links(false) {
         check()?;
         let d = d?;
         let p = d.path();
@@ -110,11 +140,13 @@ fn contents(root: &Path) -> Result<Vec<(Entry, String)>> {
         let e = inspect(name)?;
         progress().path = e.path.clone();
         let hash = digest(&e.path, &e.stamp, false)?;
+        store(&e, &hash)?;
         progress().files += 1;
-        entries.push((e, hash));
+        count += 1;
     }
-    Ok(entries)
+    Ok(count)
 }
+
 fn directory(p: &str) -> Result<PathBuf> {
     ensure!(
         !invalid(&fs::symlink_metadata(p)?, true),
@@ -137,11 +169,15 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             q["offset"].as_i64().unwrap_or_default(),
         );
     }
-    *PREVIEW.lock().unwrap() = None;
+    let previous = PREVIEW.lock().unwrap().take();
     if q["cmd"] == "merge" {
-        return apply(db, q);
+        return apply(
+            db,
+            q,
+            previous.ok_or_else(|| anyhow::anyhow!("Review the merge again"))?,
+        );
     }
-    *MERGE.lock().unwrap() = None;
+    drop(previous);
     let (left, right) = (
         directory(string(q, "left")?)?,
         directory(string(q, "right")?)?,
@@ -151,33 +187,55 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
         "Choose separate, non-overlapping folders"
     );
     stage("Comparing folder contents", 0);
-    let a = contents(&left)?;
-    let b = contents(&right)?;
-    let (l, r) = (a.len(), b.len());
-    let mut matches = BTreeMap::<String, Vec<Entry>>::new();
-    for (e, h) in b {
-        matches.entry(h).or_default().push(e);
-    }
-    let mut rows = Preview::new(q)?;
+    let mut rows = Preview::new(q, &right)?;
+    let encode = |e: &Entry| {
+        if q["cmd"] == "mergePlan" {
+            serde_json::to_string(e)
+        } else {
+            Ok(String::new())
+        }
+    };
+    let scratch = Connection::open("")?;
+    scratch.execute_batch("PRAGMA cache_size=-8192;
+        CREATE TABLE src(path TEXT PRIMARY KEY, digest TEXT, entry TEXT) WITHOUT ROWID;
+        CREATE TABLE dest(digest TEXT, path TEXT, entry TEXT, PRIMARY KEY(digest,path)) WITHOUT ROWID;
+        CREATE TABLE reserved(path TEXT PRIMARY KEY) WITHOUT ROWID;
+        BEGIN")?;
+    let mut src = scratch.prepare("INSERT INTO src VALUES(?,?,?)")?;
+    let l = contents(&left, |e, h| {
+        src.execute(params![e.path, h, encode(e)?])?;
+        Ok(())
+    })?;
+    let mut dest = scratch.prepare("INSERT INTO dest VALUES(?,?,?)")?;
+    let r = contents(&right, |e, h| {
+        dest.execute(params![h, e.path, encode(e)?])?;
+        Ok(())
+    })?;
     if q["cmd"] == "compare" {
         let mut shared = 0usize;
-        for (e, h) in a {
-            let other = matches.get_mut(&h).and_then(Vec::pop);
-            if other.is_some() {
+        let mut sources = scratch.prepare("SELECT path,digest FROM src ORDER BY path")?;
+        let mut iter = sources.query([])?;
+        let mut find =
+            scratch.prepare("SELECT path FROM dest WHERE digest=? ORDER BY path LIMIT 1")?;
+        let mut consume = scratch.prepare("DELETE FROM dest WHERE digest=? AND path=?")?;
+        while let Some(row) = iter.next()? {
+            check()?;
+            let path: String = row.get(0)?;
+            let hash: String = row.get(1)?;
+            let other: Option<String> = find.query_row([&hash], |r| r.get(0)).optional()?;
+            if let Some(other) = other {
+                // Pair each destination at most once, even for repeated content.
+                consume.execute(params![hash, other])?;
                 shared += 1;
+                rows.push("Shared", &path, &other)?;
+            } else {
+                rows.push("Source only", &path, "")?;
             }
-            rows.push(
-                if other.is_some() {
-                    "Shared"
-                } else {
-                    "Source only"
-                },
-                &e.path,
-                &other.map(|o| o.path).unwrap_or_default(),
-            )?;
         }
-        for e in matches.into_values().flatten() {
-            rows.push("Destination only", "", &e.path)?;
+        let mut rest = scratch.prepare("SELECT path FROM dest ORDER BY digest,path")?;
+        let mut remaining = rest.query([])?;
+        while let Some(row) = remaining.next()? {
+            rows.push("Destination only", "", &row.get::<_, String>(0)?)?;
         }
         let kind = if shared == l && l == r {
             "Identical contents"
@@ -197,14 +255,21 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             json!({"shared":shared,"leftCount":l,"rightCount":r,"kind":kind,"percent":percent}),
         );
     }
-    let mut items = vec![];
-    let mut used = BTreeSet::new();
-    for (e, h) in a {
+    let mut sources = scratch.prepare("SELECT entry,digest FROM src ORDER BY path")?;
+    let mut iter = sources.query([])?;
+    let mut find =
+        scratch.prepare("SELECT entry FROM dest WHERE digest=? ORDER BY path LIMIT 1")?;
+    let mut reserve = scratch.prepare("INSERT OR IGNORE INTO reserved VALUES(?)")?;
+    while let Some(row) = iter.next()? {
         check()?;
+        let e: Entry = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        let h: String = row.get(1)?;
         require_single_stream(&e)?;
-        if let Some(other) = matches.get(&h).and_then(|m| m.first()) {
+        let found: Option<String> = find.query_row([&h], |r| r.get(0)).optional()?;
+        if let Some(found) = found {
+            let other: Entry = serde_json::from_str(&found)?;
             if e.identity != other.identity {
-                equal(&e, other, Some(&h))?;
+                equal(&e, &other, Some(&h))?;
             }
             rows.push("Skip identical", &e.path, &other.path)?;
             continue;
@@ -213,7 +278,7 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
         let mut to = base.clone();
         let mut i = 1;
         let mut skip = false;
-        while to.try_exists()? || !used.insert(to.to_string_lossy().to_lowercase()) {
+        while to.try_exists()? || reserve.execute([to.to_string_lossy().to_lowercase()])? == 0 {
             check()?;
             if q["skipConflicts"] == true {
                 skip = true;
@@ -240,27 +305,25 @@ pub fn handle(db: &Connection, q: &Value) -> Result<Value> {
             &e.path,
             &to.to_string_lossy(),
         )?;
-        items.push(CopyItem {
-            source: e,
-            hash: h,
-            to,
-        });
+        rows.add_copy(
+            &e,
+            &h,
+            to.to_str()
+                .ok_or_else(|| anyhow::anyhow!("Unsupported path"))?,
+        )?;
     }
-    let token = safety::token();
-    *MERGE.lock().unwrap() = Some(Merge {
-        token,
-        db: string(q, "db")?.into(),
-        root: right,
-        items,
-    });
+    let merge = rows.merge.as_ref().unwrap();
+    merge.check_destination()?;
+    let token = merge.token;
     rows.publish(json!({"token":token}))
 }
-fn copy(root: &Path, item: &CopyItem) -> Result<()> {
+fn copy(merge: &Merge, item: &CopyItem) -> Result<()> {
+    let root = &merge.root;
     require_single_stream(&item.source)?;
     let mut src = checked(&item.source.path, &item.source.stamp)?;
     let parent = item.to.parent().unwrap();
     let mut dir = root.to_owned();
-    safe_path(root)?;
+    merge.check_destination()?;
     for part in parent.strip_prefix(root)?.components() {
         dir.push(part);
         if !dir.try_exists()? {
@@ -285,27 +348,37 @@ fn copy(root: &Path, item: &CopyItem) -> Result<()> {
     out.as_file().sync_all()?;
     let staging = inspect(out.path().to_str().unwrap())?;
     equal(&item.source, &staging, Some(&item.hash))?;
+    // Never sleep on a pause between the final path checks and publication.
+    merge.check_destination()?;
     safe_path(parent)?;
-    check()?;
+    ensure!(!CANCEL.load(Relaxed), "Cancelled");
     out.persist_noclobber(&item.to)?;
     Ok(())
 }
-fn apply(db: &Connection, q: &Value) -> Result<Value> {
-    let m = MERGE
-        .lock()
-        .unwrap()
-        .take()
+fn apply(db: &Connection, q: &Value, plan: Preview) -> Result<Value> {
+    let m = plan
+        .merge
         .ok_or_else(|| anyhow::anyhow!("Review the merge again"))?;
     ensure!(
-        q["confirmed"] == true && q["token"] == m.token && q["db"] == m.db,
+        q["confirmed"] == true && q["token"] == m.token && q["db"] == plan.db,
         "Confirmation mismatch"
     );
-    stage("Copying unique files", m.items.len() as u64);
+    stage("Copying unique files", m.count as u64);
+    m.check_destination()?;
     let mut completed = 0;
-    for item in &m.items {
+    let mut actions = plan
+        .rows
+        .prepare("SELECT source,digest,destination FROM actions ORDER BY rowid")?;
+    let mut items = actions.query([])?;
+    while let Some(row) = items.next()? {
         if check().is_err() {
             break;
         }
+        let item = CopyItem {
+            source: serde_json::from_str(&row.get::<_, String>(0)?)?,
+            hash: row.get(1)?,
+            to: PathBuf::from(row.get::<_, String>(2)?),
+        };
         progress().path = item.source.path.clone();
         if safety::journal(
             db,
@@ -314,11 +387,11 @@ fn apply(db: &Connection, q: &Value) -> Result<Value> {
             item.to.to_str().unwrap(),
             || {
                 safety::allow_write(db, &item.to)?;
-                copy(&m.root, item)
+                copy(&m, &item)
             },
         )? {
             completed += 1;
         }
     }
-    Ok(json!({"completed":completed,"remaining":m.items.len()-completed}))
+    Ok(json!({"completed":completed,"remaining":m.count-completed}))
 }

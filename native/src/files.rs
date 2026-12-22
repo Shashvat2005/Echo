@@ -4,7 +4,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Entry {
     pub path: String,
     pub stamp: String,
@@ -350,15 +350,24 @@ pub fn compare(q: &Value) -> Result<Value> {
 /// folder is several levels below the volume's mount point.
 pub fn volume(path: &str) -> Result<Value> {
     let root = fs::canonicalize(path)?;
-    safe_path(&root)?;
-    ensure!(root.is_dir(), "Choose a folder on the preferred drive");
+    let (id, _) = directory_identity(&root)?;
+    Ok(json!({"volume":id.to_string()}))
+}
+
+pub fn directory_identity(root: &Path) -> Result<(u64, u64)> {
+    safe_path(root)?;
+    let metadata = fs::symlink_metadata(root)?;
+    ensure!(
+        metadata.is_dir() && !invalid(&metadata, true),
+        "Choose an available folder"
+    );
     #[cfg(unix)]
-    let id = {
+    {
         use std::os::unix::fs::MetadataExt;
-        root.metadata()?.dev()
-    };
+        Ok((metadata.dev(), metadata.ino()))
+    }
     #[cfg(windows)]
-    let id = {
+    {
         use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
         use windows_sys::Win32::Storage::FileSystem::*;
         let handle = fs::OpenOptions::new()
@@ -369,9 +378,11 @@ pub fn volume(path: &str) -> Result<Value> {
         if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0 {
             return Err(std::io::Error::last_os_error().into());
         }
-        info.dwVolumeSerialNumber
-    };
-    Ok(json!({"volume":id.to_string()}))
+        Ok((
+            u64::from(info.dwVolumeSerialNumber),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
 }
 
 /// BLAKE3 and equal() cover the main byte stream. Refuse destructive use of

@@ -723,3 +723,44 @@ fn resized_recompressed_images_stay_advisory() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn folder_plan_counts_occurrences_and_refuses_a_replaced_destination() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    for i in 0..3 {
+        fs::write(a.join(format!("left-{i}")), "shared")?;
+    }
+    for i in 0..2 {
+        fs::write(b.join(format!("right-{i}")), "shared")?;
+    }
+    fs::write(a.join("new"), "unique")?;
+    fs::write(b.join("other"), "different")?;
+    let q = |cmd: &str| send(db, json!({"cmd":cmd,"left":a,"right":b}));
+    let pair = q("compare");
+    assert_eq!(
+        pair["counts"],
+        json!({"Shared":2,"Source only":2,"Destination only":1,"All":5})
+    );
+    assert_eq!(pair["percent"], 40.0);
+    let plan = q("mergePlan");
+    assert_eq!(plan["counts"]["Copy"], 1);
+    let confirm = json!({"cmd":"merge","token":plan["token"],"db":db,"confirmed":true});
+    let original = t.path().join("original");
+    fs::rename(&b, &original)?;
+    fs::create_dir(&b)?;
+    let error = request(confirm.clone()).unwrap_err();
+    assert!(error.to_string().contains("destination folder changed"));
+    assert_eq!(fs::read_dir(&b)?.count(), 0);
+    fs::remove_dir(&b)?;
+    fs::rename(&original, &b)?;
+    assert!(request(confirm).is_err());
+    assert!(!b.join("new").exists());
+    assert_eq!(fs::read_to_string(a.join("new"))?, "unique");
+    Ok(())
+}
