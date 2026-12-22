@@ -2,10 +2,23 @@
 
 #include <optional>
 #include <shlobj.h>
+#include <shellapi.h>
+#include "resource.h"
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+constexpr UINT kEchoNotification = WM_APP + 23;
+NOTIFYICONDATAW Notification(HWND window) {
+  NOTIFYICONDATAW data{};
+  data.cbSize = sizeof(data);
+  data.hWnd = window;
+  data.uID = 1;
+  return data;
+}
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -31,7 +44,7 @@ bool FlutterWindow::OnCreate() {
   auto channel = flutter::MethodChannel<flutter::EncodableValue>(
       flutter_controller_->engine()->messenger(), "echo/files",
       &flutter::StandardMethodCodec::GetInstance());
-  channel.SetMethodCallHandler([](const auto& call, auto result) {
+  channel.SetMethodCallHandler([this](const auto& call, auto result) {
     const auto* raw = std::get_if<std::string>(call.arguments());
     if (!raw) { result->Error("path", "Missing file path"); return; }
     int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw->c_str(),
@@ -40,6 +53,25 @@ bool FlutterWindow::OnCreate() {
     std::wstring path(size, L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, raw->c_str(), -1,
                         path.data(), size);
+    if (call.method_name() == "requestNotices") {
+      result->Success(flutter::EncodableValue(true));
+      return;
+    }
+    if (call.method_name() == "notice") {
+      auto data = Notification(GetHandle());
+      data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_INFO;
+      data.uCallbackMessage = kEchoNotification;
+      data.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_APP_ICON));
+      data.dwInfoFlags = NIIF_INFO;
+      wcscpy_s(data.szInfoTitle, L"Echo scan complete");
+      wcsncpy_s(data.szInfo, path.c_str(), _TRUNCATE);
+      if (Shell_NotifyIconW(NIM_ADD, &data) || Shell_NotifyIconW(NIM_MODIFY, &data)) {
+        result->Success();
+      } else {
+        result->Error("notice", "Notifications unavailable");
+      }
+      return;
+    }
     if (call.method_name() == "reveal") {
       auto item = ILCreateFromPathW(path.c_str());
       if (item) {
@@ -68,6 +100,8 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  auto data = Notification(GetHandle());
+  Shell_NotifyIconW(NIM_DELETE, &data);
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -90,6 +124,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   switch (message) {
+    case kEchoNotification:
+      if (lparam == NIN_BALLOONTIMEOUT || lparam == NIN_BALLOONHIDE ||
+          lparam == NIN_BALLOONUSERCLICK) {
+        auto data = Notification(hwnd);
+        Shell_NotifyIconW(NIM_DELETE, &data);
+      }
+      return 0;
     case WM_GETMINMAXINFO:
       reinterpret_cast<MINMAXINFO*>(lparam)->ptMinTrackSize = {850, 620};
       return 0;

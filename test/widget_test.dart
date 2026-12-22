@@ -66,4 +66,27 @@ void main() {
       );
     },
   );
+
+  test(
+    'corrupt SQLite index is preserved when a fresh index is requested',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('echo-recover-');
+      addTearDown(() => dir.delete(recursive: true));
+      final engine = await Engine.inDirectory(dir);
+      final file = File(engine.db);
+      const invalid =
+          'This is a generated invalid database fixture, not a SQLite database';
+      await file.writeAsString(invalid);
+      await expectLater(
+        engine.call({'cmd': 'init'}),
+        throwsA(isA<CorruptIndex>()),
+      );
+      await engine.recover();
+      expect(engine.db, isNot(file.path));
+      expect(await file.readAsString(), invalid);
+      final reopened = await Engine.inDirectory(dir);
+      expect(reopened.db, engine.db);
+      expect((await reopened.call({'cmd': 'library'}))['scans'], isEmpty);
+    },
+  );
 }

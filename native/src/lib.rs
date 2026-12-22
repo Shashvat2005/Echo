@@ -4,6 +4,7 @@ mod folders;
 mod media;
 mod safety;
 mod scan;
+mod schedule;
 mod similarity;
 mod store;
 use anyhow::{Result, bail, ensure};
@@ -88,7 +89,7 @@ pub fn request(q: Value) -> Result<Value> {
     let path = string(&q, "db")?;
     let _operation = if matches!(
         cmd,
-        "init" | "scan" | "confirm" | "merge" | "preference" | "clear"
+        "init" | "scan" | "scheduled" | "profile" | "confirm" | "merge" | "preference" | "clear"
     ) {
         Some(safety::operation_lock(path)?)
     } else {
@@ -97,6 +98,7 @@ pub fn request(q: Value) -> Result<Value> {
     let mut db = store::open(path)?;
     let id = q["id"].as_i64().unwrap_or_default();
     match cmd {
+        "scheduled" => schedule::tick(&mut db, schedule::now()?),
         "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
         "media" => media::list(&db, id, &q),
         "preview" => similarity::preview(&db, id),
@@ -128,7 +130,14 @@ pub unsafe extern "C" fn echo_call(input: *const c_char) -> *mut c_char {
     });
     let value = match response {
         Ok(Ok(v)) => v,
-        Ok(Err(e)) => json!({"error":format!("{e:#}")}),
+        Ok(Err(e)) => {
+            let corrupt = matches!(
+                e.downcast_ref::<rusqlite::Error>()
+                    .and_then(|err| err.sqlite_error_code()),
+                Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+            );
+            json!({"error":format!("{e:#}"),"corrupt":corrupt})
+        }
         Err(_) => json!({"error":"Engine interrupted"}),
     };
     CString::new(value.to_string()).unwrap().into_raw()

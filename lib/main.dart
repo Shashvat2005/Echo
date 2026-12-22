@@ -4,7 +4,6 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:path/path.dart' as p;
 import 'compare.dart' show FolderCompare;
 import 'engine.dart';
 import 'file_compare.dart';
@@ -14,7 +13,7 @@ import 'review.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final support = await getApplicationSupportDirectory();
-  final engine = Engine(p.join(support.path, 'Echo.sqlite'));
+  final engine = await Engine.inDirectory(support);
   runApp(
     ProviderScope(
       overrides: [engineProvider.overrideWithValue(engine)],
@@ -97,18 +96,24 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   Data? result;
   String? busy;
   Data? folderPair;
-  String? startupError;
-  Timer? timer;
+  bool recovering = false;
+  Object? startupError;
+  Timer? timer, scheduler;
   int generation = 0;
   Engine get engine => ref.read(engineProvider);
   @override
   void initState() {
     super.initState();
     start();
+    scheduler = Timer.periodic(
+      const Duration(minutes: 1),
+      (_) => runScheduled(),
+    );
   }
 
   @override
   void dispose() {
+    scheduler?.cancel();
     timer?.cancel();
     super.dispose();
   }
@@ -119,6 +124,60 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(message)));
     }
+  }
+
+  Widget recovery() {
+    final corrupt = startupError is CorruptIndex;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.all(24),
+          children: [
+            Text(
+              'Unable to open the local index',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 12),
+            SelectableText('${engine.db}\n$startupError'),
+            if (corrupt)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 16),
+                child: Text(
+                  'The database is damaged. A new index preserves the previous files on disk. Recreate your protected folders and profiles before using cleanup.',
+                ),
+              ),
+            Wrap(
+              spacing: 12,
+              children: [
+                OutlinedButton(
+                  onPressed: recovering ? null : start,
+                  child: const Text('Retry'),
+                ),
+                if (corrupt)
+                  FilledButton(
+                    onPressed: recovering
+                        ? null
+                        : () async {
+                            setState(() => recovering = true);
+                            try {
+                              await engine.recover();
+                              await start();
+                            } catch (e) {
+                              notify('$e');
+                            } finally {
+                              if (mounted) setState(() => recovering = false);
+                            }
+                          },
+                    child: const Text('Start a new index'),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> start() async {
@@ -140,7 +199,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => startupError = e.toString());
+      if (mounted) setState(() => startupError = e);
     }
   }
 
@@ -161,6 +220,42 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     }
   }
 
+  static const desktop = MethodChannel('echo/files');
+  Future<void> completed(Data output) async {
+    if (library['preferences']?['notifications'] != true) return;
+    try {
+      await desktop.invokeMethod(
+        'notice',
+        "${output['stats']['files']} files scanned · ${output['groups']} duplicate groups",
+      );
+    } catch (e) {
+      notify('Unable to show notification. $e');
+    }
+  }
+
+  Future<void> runScheduled() async {
+    if (!mounted || busy != null || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final int? next = library['preferences']?['schedule']?['next'];
+    if (next == null || next > DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+      return;
+    }
+    try {
+      final value = await run({'cmd': 'scheduled'});
+      if (value['state'] == 'Complete') {
+        await completed(value);
+        notify('Scheduled scan complete. Results are in History.');
+      } else if (value['state'] == 'Cancelled') {
+        notify('Scheduled scan stopped.');
+      }
+    } catch (e) {
+      notify('Scheduled scan failed. $e');
+    } finally {
+      if (mounted) await refresh();
+    }
+  }
+
   Future<void> scan() async {
     try {
       final value = await run({'cmd': 'scan', 'options': options});
@@ -170,6 +265,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
           result = value;
           page = 'Review';
         });
+        await completed(value);
       } else {
         notify('Scan cancelled. You can start it again from History.');
       }
@@ -257,6 +353,11 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   }
 
   Widget settings() {
+    final schedule = library['preferences']?['schedule'];
+    final schedules = (library['profiles'] as List? ?? []).where(
+      (p) => (p['options']['roots'] as List).isNotEmpty,
+    );
+
     final protected = List<String>.from(
       library['preferences']?['protected'] ?? [],
     );
@@ -342,6 +443,66 @@ class _WorkspaceState extends ConsumerState<Workspace> {
               },
             ),
           ),
+        const Divider(),
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Scheduled scan'),
+          subtitle: Text(
+            schedule == null
+                ? 'Off · Runs while Echo is open. Scans never perform cleanup.'
+                : "${schedule['profile']} · every ${schedule['hours']} hours · next ${when(schedule['next'] * 1000)} while Echo is open",
+          ),
+          trailing: PopupMenuButton<Data>(
+            tooltip: 'Choose profile and frequency',
+            onSelected: (v) => preference('schedule', v.isEmpty ? null : v),
+            itemBuilder: (_) => [
+              const PopupMenuItem(
+                value: <String, dynamic>{},
+                child: Text('Off'),
+              ),
+              if (schedules.isEmpty)
+                const PopupMenuItem(
+                  enabled: false,
+                  child: Text('Save a profile with folders first'),
+                ),
+              for (final profile in schedules)
+                for (final interval in [
+                  (1, 'Hourly'),
+                  (24, 'Daily'),
+                  (168, 'Weekly'),
+                ])
+                  PopupMenuItem(
+                    value: {'profile': profile['name'], 'hours': interval.$1},
+                    child: Text("${profile['name']} · ${interval.$2}"),
+                  ),
+            ],
+            child: const Padding(
+              padding: EdgeInsets.all(12),
+              child: Text('Choose schedule ▾'),
+            ),
+          ),
+        ),
+        SwitchListTile.adaptive(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Desktop notifications'),
+          subtitle: const Text(
+            'Show local scan completion notices without filenames.',
+          ),
+          value: library['preferences']?['notifications'] == true,
+          onChanged: (enabled) async {
+            try {
+              if (enabled &&
+                  await desktop.invokeMethod<bool>('requestNotices', 'Echo') !=
+                      true) {
+                notify('Desktop notifications are unavailable.');
+                return;
+              }
+              await preference('notifications', enabled);
+            } catch (e) {
+              notify('Could not change notifications. $e');
+            }
+          },
+        ),
         const Divider(),
         ListTile(
           contentPadding: EdgeInsets.zero,
@@ -592,15 +753,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     ),
                   ),
                   const VerticalDivider(width: 1),
-                  Expanded(
-                    child: startupError == null
-                        ? body()
-                        : Center(
-                            child: SelectableText(
-                              'Could not open the local database.\n$startupError',
-                            ),
-                          ),
-                  ),
+                  Expanded(child: startupError == null ? body() : recovery()),
                 ],
               ),
               if (busy != null)

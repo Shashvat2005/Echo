@@ -61,6 +61,9 @@ pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
         "preference" => {
             let name = string(q, "name")?;
             let mut value = q["value"].clone();
+            if name == "schedule" {
+                value = schedule::settings(db, &value, schedule::now()?)?;
+            }
             if name == "protected" {
                 let prior: Vec<String> = serde_json::from_str(&db.query_row(
                     "SELECT coalesce((SELECT value FROM preferences WHERE name='protected'),'[]')",
@@ -93,7 +96,10 @@ pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
             let name = string(q, "name")?.trim();
             ensure!(!name.is_empty(), "Enter a name");
             if q["options"].is_null() {
-                db.execute("DELETE FROM profiles WHERE name=?", [name])?;
+                let tx = db.unchecked_transaction()?;
+                tx.execute("DELETE FROM preferences WHERE name='schedule' AND json_extract(value,'$.profile')=?",[name])?;
+                tx.execute("DELETE FROM profiles WHERE name=?", [name])?;
+                tx.commit()?;
             } else {
                 db.execute(
                     "INSERT OR REPLACE INTO profiles VALUES(?,?)",

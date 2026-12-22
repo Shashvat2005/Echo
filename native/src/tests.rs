@@ -364,3 +364,35 @@ fn discovery_counts_repeated_files_and_pair_comparison() -> Result<()> {
     assert_eq!(output["identical"], false);
     Ok(())
 }
+
+#[test]
+fn scheduled_runs_are_read_only_and_coalesce() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("db");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("set");
+    fs::create_dir(&p)?;
+    for name in ["a", "b"] {
+        fs::write(p.join(name), "duplicate")?;
+    }
+    send(
+        db,
+        json!({"cmd":"profile","name":"hourly","options":{"roots":[p],"cmd":"confirm","confirmed":true}}),
+    );
+    let out = send(
+        db,
+        json!({"cmd":"preference","name":"schedule","value":{"profile":"hourly","hours":1}}),
+    );
+    let due = out["preferences"]["schedule"]["next"].as_i64().unwrap();
+    let mut conn = store::open(db)?;
+    assert_eq!(schedule::tick(&mut conn, due - 1)?, json!({}));
+    let run = schedule::tick(&mut conn, due + 100000)?;
+    assert_eq!(run["groups"], 1);
+    assert_eq!(schedule::tick(&mut conn, due + 100001)?, json!({}));
+    assert_eq!(fs::read_dir(p)?.count(), 2);
+    assert_eq!(send(db, json!({"cmd":"history"}))["rows"], json!([]));
+    send(db, json!({"cmd":"profile","name":"hourly"}));
+    assert_eq!(schedule::tick(&mut conn, due + 200000)?, json!({}));
+    Ok(())
+}

@@ -1,8 +1,17 @@
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
+import 'dart:io';
+import 'package:path/path.dart' as p;
 import 'package:ffi/ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+class CorruptIndex implements Exception {
+  const CorruptIndex(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
 
 typedef Data = Map<String, dynamic>;
 @Native<Pointer<Utf8> Function(Pointer<Utf8>)>(symbol: 'echo_call')
@@ -16,6 +25,7 @@ Data invoke(Data command) {
     final response = _call(request);
     try {
       final result = jsonDecode(response.toDartString()) as Data;
+      if (result['corrupt'] == true) throw CorruptIndex(result['error']);
       if (result.containsKey('error')) throw Exception(result['error']);
       return result;
     } finally {
@@ -33,7 +43,43 @@ final engineProvider = Provider<Engine>(
 class Engine {
   Engine(this.db);
   Future<void> _tail = Future.value();
-  final String db;
+  String db;
+  static Future<Engine> inDirectory(Directory root) async {
+    var generation = 0;
+    await for (final entry in root.list(followLinks: false)) {
+      if (entry is! File) continue;
+      final match = RegExp(
+        r'^Echo-(\d+)\.sqlite$',
+      ).firstMatch(p.basename(entry.path));
+      if (match != null) {
+        final id = int.tryParse(match.group(1)!) ?? 0;
+        if (id > generation) generation = id;
+      }
+    }
+    return Engine(
+      p.join(
+        root.path,
+        generation == 0 ? 'Echo.sqlite' : 'Echo-$generation.sqlite',
+      ),
+    );
+  }
+
+  /// Explicit recovery is available only when SQLite identifies corruption.
+  /// Preserve the old database and its sidecars in place for offline recovery.
+  Future<void> recover() async {
+    try {
+      await call({'cmd': 'init'});
+      return;
+    } on CorruptIndex {
+      final root = File(db).parent;
+      final name = 'Echo-${DateTime.now().microsecondsSinceEpoch}.sqlite';
+      final fresh = await File(p.join(root.path, name)).create(exclusive: true);
+      final candidate = Engine(fresh.path);
+      await candidate.call({'cmd': 'init'});
+      db = candidate.db;
+    }
+  }
+
   Future<Data> call(Data command) {
     final input = {...command, 'db': db};
     final result = _tail.then((_) => _run(input));

@@ -1,6 +1,7 @@
 import Cocoa
 import FlutterMacOS
 import Quartz
+import UserNotifications
 
 class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
   private var previewURL: NSURL?
@@ -22,6 +23,24 @@ class MainFlutterWindow: NSWindow, QLPreviewPanelDataSource {
       }
       let url = URL(fileURLWithPath: path)
       switch call.method {
+      case "requestNotices":
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) { allowed, _ in
+          DispatchQueue.main.async { result(allowed) }
+        }
+        return
+      case "notice":
+        let content = UNMutableNotificationContent()
+        content.title = "Echo scan complete"
+        content.body = path
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+          DispatchQueue.main.async {
+            if let error {
+              result(FlutterError(code: "notice", message: error.localizedDescription, details: nil))
+            } else { result(nil) }
+          }
+        }
+        return
       case "reveal": NSWorkspace.shared.activateFileViewerSelecting([url])
       case "open":
         guard NSWorkspace.shared.open(url) else {
