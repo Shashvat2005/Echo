@@ -1,3 +1,4 @@
+mod discovery;
 mod files;
 mod folders;
 mod media;
@@ -99,6 +100,8 @@ pub fn request(q: Value) -> Result<Value> {
         "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
         "media" => media::list(&db, id, &q),
         "preview" => similarity::preview(&db, id),
+        "folderMatches" => discovery::list(&mut db, id, &q),
+        "compareFiles" => files::compare(&q),
         "groups" => store::groups(&db, id, &q),
         "members" => store::members(&db, id, &q),
         "overview" => store::overview(&db, id),

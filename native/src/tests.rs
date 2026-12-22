@@ -323,3 +323,44 @@ fn cancellation_before_next_file_and_replaced_survivor() -> Result<()> {
     assert_eq!(fs::read_dir(&p)?.count(), 3);
     Ok(())
 }
+
+#[test]
+fn discovery_counts_repeated_files_and_pair_comparison() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("set");
+    let a = p.join("a");
+    let b = p.join("b");
+    let c = p.join("c");
+    for dir in [&a, &b, &c] {
+        fs::create_dir_all(dir)?;
+        fs::write(dir.join("one"), "abc")?;
+    }
+    fs::write(a.join("second"), "abc")?;
+    fs::write(b.join("renamed"), "abc")?;
+    scan(db, json!([p]));
+    let q = json!({"cmd":"folderMatches","id":1});
+    let results = send(db, q.clone());
+    let rows = results["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["kind"], "Matching files");
+    assert_eq!(rows[0]["shared"], 2);
+    assert_eq!(rows[1]["kind"], "Subset");
+    assert_eq!(rows[1]["percent"], 50.0);
+    assert_eq!(send(db, q), results);
+    let pair = |other: &str| {
+        send(
+            db,
+            json!({"cmd":"compareFiles","left":a.join("one"),"right":a.join(other)}),
+        )
+    };
+    assert_eq!(pair("one")["sameObject"], true);
+    assert_eq!(pair("second")["identical"], true);
+    fs::write(a.join("second"), "axc")?;
+    let output = pair("second");
+    assert_eq!(output["compared"], 2);
+    assert_eq!(output["identical"], false);
+    Ok(())
+}

@@ -305,16 +305,30 @@ class ScanProgress extends StatelessWidget {
   const ScanProgress({
     super.key,
     required this.status,
+    this.operation = 'scan',
     required this.onPause,
     required this.onCancel,
   });
   final Map<String, dynamic> status;
+  final String operation;
   final VoidCallback onPause, onCancel;
   @override
   Widget build(BuildContext context) {
     final t = Theme.of(context);
     final total = (status['total'] as num?) ?? 0;
     final done = (status['done'] as num?) ?? 0;
+    final scanning = operation == 'scan';
+    final title = switch (operation) {
+      'merge' => 'Copying files',
+      'confirm' => 'Verifying selected copies',
+      'mergePlan' => 'Preparing merge preview',
+      'compareFiles' => 'Comparing files',
+      'compare' => 'Comparing folders',
+      'plan' => 'Preparing cleanup review',
+      'folderMatches' => 'Finding related folders',
+      'clear' => 'Clearing cache',
+      _ => 'Scanning your folders',
+    };
     final paused = status['paused'] == true;
     final cancelled = status['cancelled'] == true;
     return SingleChildScrollView(
@@ -327,10 +341,10 @@ class ScanProgress extends StatelessWidget {
             children: [
               Text(
                 cancelled
-                    ? 'Stopping scan…'
+                    ? 'Stopping…'
                     : paused
-                    ? 'Scan paused'
-                    : 'Scanning your folders',
+                    ? 'Paused'
+                    : title,
                 style: t.textTheme.headlineMedium,
               ),
               const SizedBox(height: 12),
@@ -393,7 +407,7 @@ class ScanProgress extends StatelessWidget {
                   ),
                   TextButton(
                     onPressed: cancelled ? null : onCancel,
-                    child: const Text('Stop scan'),
+                    child: Text(scanning ? 'Stop scan' : 'Stop'),
                   ),
                 ],
               ),

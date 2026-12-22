@@ -5,7 +5,7 @@ pub fn open(path: &str) -> Result<Connection> {
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-16384; PRAGMA temp_store=FILE;")?;
     let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
-    ensure!(version <= 3, "Newer database version");
+    ensure!(version <= 4, "Newer database version");
     if version == 0 {
         db.execute_batch(include_str!("schema.sql"))?;
     }
@@ -24,6 +24,13 @@ pub fn open(path: &str) -> Result<Connection> {
         DROP INDEX members;
         PRAGMA user_version=3; COMMIT;",
         )?;
+    }
+    if version < 4 {
+        db.execute_batch("BEGIN IMMEDIATE;
+    CREATE TABLE folder_index(scan INTEGER PRIMARY KEY);
+    CREATE TABLE folder_pairs(scan INTEGER,a TEXT,b TEXT,n INTEGER,m INTEGER,shared INTEGER,score REAL);
+    CREATE INDEX folder_score ON folder_pairs(scan,score DESC);
+    PRAGMA user_version=4; COMMIT;")?;
     }
     Ok(db)
 }

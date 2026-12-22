@@ -276,3 +276,57 @@ pub fn equal(a: &Entry, b: &Entry, expected: Option<&str>) -> Result<()> {
     }
     check()
 }
+
+pub fn compare(q: &Value) -> Result<Value> {
+    let load = |key: &str| -> Result<Entry> {
+        let p = Path::new(string(q, key)?);
+        ensure!(
+            !invalid(&fs::symlink_metadata(p)?, true),
+            "Select a local regular file"
+        );
+        let full = fs::canonicalize(p)?;
+        safe_path(&full)?;
+        inspect(
+            full.to_str()
+                .ok_or_else(|| anyhow::anyhow!("Unsupported path"))?,
+        )
+    };
+    let a = load("left")?;
+    let b = load("right")?;
+    let mut x = checked(&a.path, &a.stamp)?;
+    let mut y = checked(&b.path, &b.stamp)?;
+    stage("Comparing bytes", a.size.max(b.size));
+    let same = a.identity == b.identity;
+    let mut identical = a.size == b.size;
+    let mut compared = 0u64;
+    if identical && !same {
+        let (mut first, mut second) = (vec![0; 262144], vec![0; 262144]);
+        while compared < a.size {
+            check()?;
+            let n = (a.size - compared).min(first.len() as u64) as usize;
+            x.read_exact(&mut first[..n])?;
+            y.read_exact(&mut second[..n])?;
+            if let Some(index) = first[..n]
+                .iter()
+                .zip(&second[..n])
+                .position(|(x, y)| x != y)
+            {
+                compared += index as u64 + 1;
+                identical = false;
+                break;
+            }
+            compared += n as u64;
+            progress().done = compared;
+        }
+    }
+    for e in [&a, &b] {
+        ensure!(
+            inspect(&e.path)?.stamp == e.stamp,
+            "Changed during comparison"
+        );
+    }
+    check()?;
+    Ok(
+        json!({"identical":identical,"sameObject":same,"aSize":a.size,"bSize":b.size,"compared":compared}),
+    )
+}

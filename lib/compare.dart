@@ -9,7 +9,10 @@ class FolderCompare extends StatefulWidget {
     required this.run,
     required this.notify,
     this.selectDirectory,
+    this.initialLeft,
+    this.initialRight,
   });
+  final String? initialLeft, initialRight;
   final Future<Data> Function(Data) run;
   final void Function(String) notify;
   final Future<String?> Function()? selectDirectory;
@@ -18,7 +21,7 @@ class FolderCompare extends StatefulWidget {
 }
 
 class _FolderCompareState extends State<FolderCompare> {
-  String? left, right;
+  late String? left = widget.initialLeft, right = widget.initialRight;
   Data? result, plan;
   bool busy = false;
   String filter = 'All';
@@ -100,8 +103,8 @@ class _FolderCompareState extends State<FolderCompare> {
     if (mounted && value != null) {
       widget.notify(
         (value['remaining'] as num? ?? 0) > 0
-            ? "Merge stopped: ${value['completed']} completed, ${value['remaining']} remaining."
-            : "Merge complete: ${value['completed']} completed, 0 remaining.",
+            ? "Merge stopped · ${value['completed']} completed, ${value['remaining']} remaining."
+            : "Merge complete · ${value['completed']} completed, 0 remaining.",
       );
       setState(() => plan = null);
     }

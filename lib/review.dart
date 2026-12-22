@@ -74,12 +74,14 @@ class Review extends StatefulWidget {
     required this.run,
     required this.notify,
     required this.onFinished,
+    required this.compareFolders,
   });
   final Data summary;
   final Engine engine;
   final Future<Data> Function(Data) run;
   final ValueChanged<String> notify;
   final VoidCallback onFinished;
+  final ValueChanged<Data> compareFolders;
   @override
   State<Review> createState() => _ReviewState();
 }
@@ -120,13 +122,16 @@ class _ReviewState extends State<Review> {
       loading = true;
     });
     try {
-      final v = await widget.engine.call({
+      final dispatch = mode == 'Folders' ? widget.run : widget.engine.call;
+      final v = await dispatch({
         'cmd': mode == 'Files'
             ? 'groups'
             : mode == 'Photos'
             ? 'similar'
             : mode == 'Media'
             ? 'media'
+            : mode == 'Folders'
+            ? 'folderMatches'
             : 'issues',
         'id': id,
         'offset': offset,
@@ -528,6 +533,7 @@ class _ReviewState extends State<Review> {
     final tabs = [
       'Files',
       'Storage',
+      'Folders',
       if (summary['options']['images'] == true) 'Photos',
       if (summary['options']['media'] == true) 'Media',
       if (stats['skipped'] > 0) 'Skipped',
@@ -580,7 +586,12 @@ class _ReviewState extends State<Review> {
               for (final label in tabs)
                 TextButton(
                   onPressed: () {
-                    setState(() => mode = label);
+                    search?.cancel();
+                    ++requestId;
+                    setState(() {
+                      mode = label;
+                      loading = false;
+                    });
                     if (label != 'Storage') fetch();
                   },
                   child: Text(
@@ -711,6 +722,19 @@ class _ReviewState extends State<Review> {
                   itemCount: groups.length,
                   itemBuilder: (_, i) {
                     final pair = groups[i];
+                    if (mode == 'Folders') {
+                      return ListTile(
+                        leading: const Icon(Icons.folder_copy_outlined),
+                        title: Text(
+                          "${pair['kind']}   ·   ${pair['percent'].toStringAsFixed(1)}%   ·   ${pair['shared']} shared",
+                        ),
+                        subtitle: Text("${pair['left']}\n${pair['right']}"),
+                        trailing: TextButton(
+                          onPressed: () => widget.compareFolders(pair),
+                          child: const Text("Compare tree"),
+                        ),
+                      );
+                    }
                     if (mode == 'Media') {
                       return ListTile(
                         title: Text(
@@ -791,7 +815,13 @@ class _ReviewState extends State<Review> {
                     onPressed: picked.isEmpty || exporting ? null : review,
                     child: const Text('Review…'),
                   ),
-                ] else if (mode == 'Photos' || mode == 'Media')
+                ] else if (mode == 'Folders')
+                  const Expanded(
+                    child: Text(
+                      'Suggestions use direct, indexed files. Compare trees to include subfolders.',
+                    ),
+                  )
+                else if (mode == 'Photos' || mode == 'Media')
                   const Expanded(
                     child: Text('Similar media only. No automatic cleanup.'),
                   ),

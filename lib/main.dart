@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
 import 'compare.dart' show FolderCompare;
 import 'engine.dart';
+import 'file_compare.dart';
 import 'home.dart';
 import 'review.dart';
 
@@ -95,6 +96,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   Data options = {...defaultOptions}, library = {}, status = {};
   Data? result;
   String? busy;
+  Data? folderPair;
   String? startupError;
   Timer? timer;
   int generation = 0;
@@ -423,13 +425,42 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       engine: engine,
       run: run,
       notify: notify,
+      compareFolders: (pair) => setState(() {
+        folderPair = pair;
+        page = 'Compare';
+      }),
       onFinished: () {
         load(result!['options']);
         setState(() => result = null);
         refresh();
       },
     ),
-    'Compare' => FolderCompare(run: run, notify: notify),
+    'Compare' => DefaultTabController(
+      length: 2,
+      child: Column(
+        children: [
+          const TabBar(
+            tabs: [
+              Tab(text: 'Folders'),
+              Tab(text: 'Files'),
+            ],
+          ),
+          Expanded(
+            child: TabBarView(
+              children: [
+                FolderCompare(
+                  run: run,
+                  notify: notify,
+                  initialLeft: folderPair?['left'],
+                  initialRight: folderPair?['right'],
+                ),
+                FileCompare(run: run, notify: notify),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
     'Profiles' => profiles(),
     'Preferences' => settings(),
     _ => History(
@@ -455,7 +486,12 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       ('Preferences', Icons.tune_outlined),
     ];
     void go(String label) {
-      if (busy == null) setState(() => page = label);
+      if (busy == null) {
+        setState(() {
+          if (label != 'Compare') folderPair = null;
+          page = label;
+        });
+      }
     }
 
     return Scaffold(
@@ -573,6 +609,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
                     color: c.surface,
                     child: Center(
                       child: ScanProgress(
+                        operation: busy!,
                         status: status,
                         onPause: () => invoke({'cmd': 'pause'}),
                         onCancel: () => invoke({'cmd': 'cancel'}),
