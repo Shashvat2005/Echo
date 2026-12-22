@@ -37,7 +37,7 @@ Future<void> main(List<String> args) async {
       }
       final root = (sdk.stdout as String).trim();
       env['SDKROOT'] = root;
-      env['MACOSX_DEPLOYMENT_TARGET'] = '12.0';
+      env['MACOSX_DEPLOYMENT_TARGET'] = '13.0';
       env['CC'] = '/usr/bin/clang';
       env['CFLAGS'] = '-isysroot "$root"';
       env['CC_SHELL_ESCAPED_FLAGS'] = '1';

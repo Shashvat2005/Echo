@@ -34,9 +34,11 @@ jobs:
       - run: flutter analyze
       - run: flutter test
       - if: runner.os == 'macOS'
-        run: flutter build macos --release
+        run: tool/dmg.sh
       - if: runner.os == 'Windows'
         run: flutter build windows --release
+      - if: runner.os == 'Windows'
+        run: python tool/smoke.py build/windows/x64/runner/Release/echo_core.dll
       - if: runner.os == 'Windows'
         shell: pwsh
         run: |

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'engine.dart';
 import 'reports.dart';
+import 'selection.dart';
 
 String when(int ms) => DateTime.fromMillisecondsSinceEpoch(
   ms,
@@ -23,48 +24,6 @@ String space(num n) {
 
 String get bin => Platform.isWindows ? 'Recycle Bin' : 'Trash';
 List<Data> files(Data group) => (group['files'] as List).cast<Data>();
-const rules = [
-  'Oldest',
-  'Newest',
-  'Shortest path',
-  'Original name',
-  'Highest resolution',
-  'Preferred folder',
-  'Preferred extension',
-];
-Data keeper(List<Data> members, String rule, String preference) {
-  int score(Data f) {
-    final String path = f['path'];
-    final base = p.basenameWithoutExtension(path);
-    if (f['links'] > 1) return -0x7fffffffffffffff;
-    return switch (rule) {
-      'Newest' => -(f['modified'] as int),
-      'Shortest path' => path.length,
-      'Original name' =>
-        RegExp(
-              r'(\bcopy\b|\(\d+\)$|[-_]\d+$)',
-              caseSensitive: false,
-            ).hasMatch(base)
-            ? 1
-            : 0,
-      'Highest resolution' => -((f['width'] ?? 0) * (f['height'] ?? 0) as int),
-      'Preferred folder' => p.isWithin(preference, path) ? 0 : 1,
-      'Preferred extension' =>
-        p.extension(path).toLowerCase() ==
-                '.${preference.toLowerCase().replaceFirst('.', '')}'
-            ? 0
-            : 1,
-      _ => f['modified'] as int,
-    };
-  }
-
-  final sorted = members.toList()
-    ..sort((a, b) {
-      final c = score(a).compareTo(score(b));
-      return c != 0 ? c : (a['path'] as String).compareTo(b['path']);
-    });
-  return sorted.first;
-}
 
 class Review extends StatefulWidget {
   const Review({
@@ -75,6 +34,9 @@ class Review extends StatefulWidget {
     required this.notify,
     required this.onFinished,
     required this.compareFolders,
+    required this.protected,
+    required this.presets,
+    required this.savePresets,
   });
   final Data summary;
   final Engine engine;
@@ -82,6 +44,9 @@ class Review extends StatefulWidget {
   final ValueChanged<String> notify;
   final VoidCallback onFinished;
   final ValueChanged<Data> compareFolders;
+  final List<String> protected;
+  final Data presets;
+  final ValueChanged<Data> savePresets;
   @override
   State<Review> createState() => _ReviewState();
 }
@@ -172,6 +137,22 @@ class _ReviewState extends State<Review> {
   }
 
   Future<void> auto(String rule) async {
+    if (rule == 'custom') {
+      final chosen = await customSelection(
+        context,
+        widget.presets.keys.toList(),
+      );
+      if (chosen == null || !mounted) return;
+      if (chosen.$1.isNotEmpty) {
+        widget.savePresets({...widget.presets, chosen.$1: chosen.$2.toJson()});
+      }
+      apply(chosen.$2);
+      return;
+    }
+    if (rule.startsWith('preset/')) {
+      apply(Selection.fromJson(widget.presets[rule.substring(7)]));
+      return;
+    }
     String preference = '';
     if (rule == 'Preferred folder') {
       preference = await getDirectoryPath() ?? '';
@@ -193,22 +174,29 @@ class _ReviewState extends State<Review> {
           '';
       if (preference.trim().isEmpty) return;
     }
-    if (!mounted) return;
+    if (mounted) apply(Selection(rule, preference: preference));
+  }
+
+  void apply(Selection choice) {
     setState(() {
-      for (final g in groups) {
-        final members = files(g);
-        final keep = keeper(members, rule, preference);
+      for (final group in groups) {
+        final members = files(group);
+        final keep = choice.keep(members, widget.protected);
+        final why = choice.eligible(keep, widget.protected)
+            ? choice.rule
+            : 'protected or outside selection';
         for (final f in members) {
           final int key = f['id'];
           picked.remove(key);
-          if (f['links'] > 1) {
-            reasons[key] = 'Protected hard link';
+          if (!choice.eligible(f, widget.protected)) {
+            reasons[key] = locked(f, widget.protected)
+                ? 'Protected copy'
+                : 'Outside selection';
           } else if (key == keep['id']) {
-            reasons[key] = 'Keep · $rule';
+            reasons[key] = 'Keep · $why';
           } else {
             picked[key] = f;
-            reasons[key] =
-                'Selected · keep ${p.basename(keep['path'])} ($rule)';
+            reasons[key] = "Selected · keep ${p.basename(keep['path'])} ($why)";
           }
         }
       }
@@ -217,8 +205,8 @@ class _ReviewState extends State<Review> {
 
   void toggle(Data group, Data f) {
     final int key = f['id'];
-    if (f['links'] > 1) {
-      widget.notify('Hard links stay in place.');
+    if (locked(f, widget.protected)) {
+      widget.notify('Protected copies stay in place.');
       return;
     }
     if (!picked.containsKey(key) &&
@@ -349,8 +337,8 @@ class _ReviewState extends State<Review> {
         const SizedBox(height: 16),
         Text(
           reasons[f['id']] ??
-              (f['links'] > 1
-                  ? 'Protected hard link'
+              (locked(f, widget.protected)
+                  ? 'Protected copy'
                   : picked.containsKey(f['id'])
                   ? 'Selected manually'
                   : 'Keep this copy'),
@@ -471,7 +459,9 @@ class _ReviewState extends State<Review> {
             selectedTileColor: c.secondaryContainer.withValues(alpha: .55),
             leading: Checkbox(
               value: selected,
-              onChanged: f['links'] > 1 ? null : (_) => toggle(g, f),
+              onChanged: locked(f, widget.protected)
+                  ? null
+                  : (_) => toggle(g, f),
             ),
             title: Text(
               p.basename(f['path']),
@@ -483,7 +473,9 @@ class _ReviewState extends State<Review> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: f['links'] > 1 ? const Icon(Icons.link) : null,
+            trailing: locked(f, widget.protected)
+                ? const Icon(Icons.lock_outline)
+                : null,
             onTap: () => setState(() => focus = f),
           ),
         );
@@ -784,6 +776,13 @@ class _ReviewState extends State<Review> {
                     enabled: !loading && groups.isNotEmpty,
                     onSelected: auto,
                     itemBuilder: (_) => [
+                      const PopupMenuItem(
+                        value: 'custom',
+                        child: Text('Custom selection…'),
+                      ),
+                      for (final name in widget.presets.keys)
+                        PopupMenuItem(value: 'preset/$name', child: Text(name)),
+                      const PopupMenuDivider(),
                       for (final rule in rules)
                         PopupMenuItem(value: rule, child: Text('Keep $rule')),
                     ],

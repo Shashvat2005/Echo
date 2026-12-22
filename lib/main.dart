@@ -353,6 +353,8 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   }
 
   Widget settings() {
+    final Data presets =
+        library['preferences']?['presets'] ?? <String, dynamic>{};
     final schedule = library['preferences']?['schedule'];
     final schedules = (library['profiles'] as List? ?? []).where(
       (p) => (p['options']['roots'] as List).isNotEmpty,
@@ -482,6 +484,23 @@ class _WorkspaceState extends ConsumerState<Workspace> {
             ),
           ),
         ),
+        if (presets.isNotEmpty) ...[
+          const Divider(),
+          const Text('Selection presets'),
+          for (final name in presets.keys)
+            ListTile(
+              title: Text(name),
+              subtitle: Text(
+                "${presets[name]['scope']} · Keep ${presets[name]['rule']}",
+              ),
+              trailing: IconButton(
+                tooltip: 'Remove preset',
+                icon: const Icon(Icons.close),
+                onPressed: () =>
+                    preference('presets', {...presets}..remove(name)),
+              ),
+            ),
+        ],
         SwitchListTile.adaptive(
           contentPadding: EdgeInsets.zero,
           title: const Text('Desktop notifications'),
@@ -530,7 +549,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         const SizedBox(height: 20),
         SelectableText(engine.db),
         const SizedBox(height: 36),
-        const Text('Echo   ·   0.2.0'),
+        const Text('Echo   ·   0.2.1'),
       ],
     );
   }
@@ -586,6 +605,9 @@ class _WorkspaceState extends ConsumerState<Workspace> {
       engine: engine,
       run: run,
       notify: notify,
+      protected: List<String>.from(library['preferences']?['protected'] ?? []),
+      presets: library['preferences']?['presets'] ?? <String, dynamic>{},
+      savePresets: (v) => preference('presets', v),
       compareFolders: (pair) => setState(() {
         folderPair = pair;
         page = 'Compare';
