@@ -115,7 +115,7 @@ pub fn safe_path(p: &Path) -> Result<()> {
     Ok(())
 }
 #[cfg(unix)]
-fn details(path: &str, m: &Metadata, _f: Option<&File>) -> Result<Entry> {
+pub(crate) fn details(path: &str, m: &Metadata, _f: Option<&File>) -> Result<Entry> {
     use std::os::unix::fs::MetadataExt;
     let identity = format!("{}:{}", m.dev(), m.ino());
     let stamp = format!(
@@ -137,14 +137,22 @@ fn details(path: &str, m: &Metadata, _f: Option<&File>) -> Result<Entry> {
     })
 }
 #[cfg(windows)]
-fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entry> {
+pub(crate) fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entry> {
     use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let opened;
     let file = match f {
         Some(f) => f,
         None => {
-            opened = open(path)?;
+            opened = if m.is_dir() {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .access_mode(FILE_READ_ATTRIBUTES)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .open(path)?
+            } else {
+                open(path)?
+            };
             &opened
         }
     };

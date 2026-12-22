@@ -17,6 +17,10 @@ walkdir = "3.1.1"
 tempfile = "3.27.0"
 base64 = "0.23.1"
 kamadak-exif = "0.6.2"
+zip = { version = "9.10.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+time = { version = "0.3.55", features = ["formatting"] }
+unicode-normalization = "0.1.26"
+fs2 = "0.4.3"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

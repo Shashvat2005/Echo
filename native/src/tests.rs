@@ -771,3 +771,165 @@ fn folder_plan_counts_occurrences_and_refuses_a_replaced_destination() -> Result
     assert_eq!(fs::read_to_string(a.join("new"))?, "unique");
     Ok(())
 }
+
+#[test]
+fn vault_round_trip_keep_rules_and_library() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("Echo ü");
+    fs::create_dir_all(p.join("__pycache__"))?;
+    fs::create_dir_all(p.join("Echo"))?;
+    fs::write(p.join("Echo/manifest.json"), "belongs to user")?;
+    fs::write(p.join("pyproject.toml"), "[project]")?;
+    fs::write(p.join("a.py"), "print(123)")?;
+    fs::write(p.join(".env"), "disposable private fixture")?;
+    fs::write(p.join("__pycache__/handmade.py"), "do not omit")?;
+    let blob = p.join("__pycache__/a.cpython-312.pyc");
+    fs::write(&blob, [1, 2, 13, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1])?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(p.join("a.py"), fs::Permissions::from_mode(0o755))?;
+    }
+    let root = fs::canonicalize(t.path())?;
+    let opts = json!({"cmd":"vaultPlan","projects":[p],"destination":root});
+    let plan = send(db, opts.clone());
+    assert_eq!(plan["excludedFiles"], 1);
+    assert_eq!(plan["sensitive"], 1);
+    let key = plan["projects"][0]["artifacts"][0]["key"].clone();
+    let mut keep = opts.clone();
+    keep["keep"] = json!([key]);
+    assert_eq!(send(db, keep)["excludedFiles"], 0);
+    assert!(
+        request(json!({"db":db,"cmd":"vaultRun","confirmed":true,"token":plan["token"]})).is_err()
+    );
+    let plan = send(db, opts);
+    let result = send(
+        db,
+        json!({"cmd":"vaultRun","confirmed":true,"token":plan["token"]}),
+    );
+    let archive = string(&result["results"][0], "path")?;
+    assert!(blob.exists());
+    assert_eq!(
+        send(db, json!({"cmd":"vaultLibrary"}))["archives"][0]["verified"],
+        true
+    );
+    let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
+    let mut raw = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("Echo/manifest.json")?, &mut raw)?;
+    assert!(!raw.contains("disposable private fixture"));
+    assert!(
+        zip.by_name("Project/__pycache__/a.cpython-312.pyc")
+            .is_err()
+    );
+    drop(zip);
+    let dest = root.join("restore");
+    fs::create_dir(&dest)?;
+    let q = json!({"cmd":"vaultRestore","db":db,"path":archive,"destination":dest});
+    let restored = request(q.clone())?;
+    let restored = std::path::Path::new(string(&restored, "path")?);
+    assert_eq!(
+        fs::read_to_string(restored.join("Echo/manifest.json"))?,
+        "belongs to user"
+    );
+    assert_eq!(
+        fs::read_to_string(restored.join(".env"))?,
+        "disposable private fixture"
+    );
+    assert!(restored.join("__pycache__/handmade.py").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(restored.join("a.py"))?.permissions().mode() & 0o777,
+            0o755
+        );
+    }
+    assert!(request(q).is_err());
+    fs::write(archive, "truncated test file")?;
+    assert!(request(json!({"cmd":"vaultVerify","db":db,"path":archive})).is_err());
+    assert_eq!(
+        send(db, json!({"cmd":"vaultLibrary"}))["archives"][0]["verified"],
+        false
+    );
+    Ok(())
+}
+
+#[test]
+fn vault_rejects_changes_overlaps_and_disconnected_destinations() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("test");
+    let child = p.join("nested");
+    let dest = t.path().join("out");
+    fs::create_dir_all(&child)?;
+    fs::create_dir(&dest)?;
+    fs::write(p.join("package.json"), "{}")?;
+    fs::write(child.join("Cargo.toml"), "[package]")?;
+    fs::write(child.join("notes.txt"), "original")?;
+    let roots = send(db, json!({"cmd":"vaultDiscover","roots":[p,child]}));
+    assert_eq!(roots["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(roots["size"], 19);
+    let preview = |locations: Value, out: &std::path::Path| {
+        request(json!({"cmd":"vaultPlan","db":db,"projects":locations,"destination":out}))
+    };
+    let run = |plan: Value| {
+        send(
+            db,
+            json!({"cmd":"vaultRun","confirmed":true,"token":plan["token"]}),
+        )
+    };
+    assert!(preview(json!([p, child]), &dest).is_err());
+    assert!(preview(json!([p]), &child).is_err());
+    let plan = preview(json!([p]), &dest)?;
+    fs::write(child.join("notes.txt"), "modified")?;
+    assert!(run(plan)["results"][0]["error"].is_string());
+    let plan = preview(json!([p]), &dest)?;
+    fs::rename(&dest, t.path().join("old"))?;
+    fs::create_dir(&dest)?;
+    assert!(run(plan)["results"][0]["error"].is_string());
+    assert_eq!(fs::read_dir(&dest)?.count(), 0);
+    let plan = preview(json!([p]), &dest)?;
+    let out = string(&plan["projects"][0], "path")?.to_owned();
+    fs::write(&out, "existing")?;
+    assert!(run(plan)["results"][0]["error"].is_string());
+    assert_eq!(fs::read_to_string(&out)?, "existing");
+    let plan = preview(json!([p]), &dest)?;
+    assert_ne!(plan["projects"][0]["path"], out);
+    assert!(run(plan)["results"][0]["verified"] == true);
+    Ok(())
+}
+
+#[test]
+fn vault_preserves_git_and_rejects_linked_content() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("git");
+    fs::create_dir_all(p.join(".git"))?;
+    fs::create_dir(p.join(".dart_tool"))?;
+    fs::write(p.join(".git/HEAD"), "generated")?;
+    fs::write(p.join("pubspec.yaml"), "name: fixture")?;
+    fs::write(
+        p.join(".dart_tool/package_config.json"),
+        r#"{"generator":"pub","packages":[]}"#,
+    )?;
+    let mut q = json!({"cmd":"vaultPlan","db":db,"projects":[p],"destination":t.path()});
+    assert_eq!(request(q.clone())?["excludedFiles"], 0);
+    q["sourceOnly"] = json!(true);
+    assert_eq!(request(q.clone())?["excludedFiles"], 1);
+    q["mode"] = json!("free");
+    assert!(request(q.clone()).is_err());
+    #[cfg(unix)]
+    {
+        q["sourceOnly"] = json!(false);
+        std::os::unix::fs::symlink(t.path(), p.join("escape"))?;
+        assert!(request(q).is_err());
+    }
+    Ok(())
+}

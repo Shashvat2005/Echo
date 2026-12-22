@@ -7,6 +7,7 @@ mod scan;
 mod schedule;
 mod similarity;
 mod store;
+mod vault;
 use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -21,6 +22,10 @@ use std::{
 #[derive(Default, serde::Serialize)]
 struct Progress {
     phase: String,
+    project: String,
+    archive_bytes: u64,
+    queue_index: u64,
+    queue_total: u64,
     path: String,
     files: u64,
     bytes: u64,
@@ -104,10 +109,18 @@ pub fn request(q: Value) -> Result<Value> {
         ..Default::default()
     };
     let path = string(&q, "db")?;
-    let _operation = if matches!(
-        cmd,
-        "init" | "scan" | "scheduled" | "profile" | "confirm" | "merge" | "preference" | "clear"
-    ) {
+    let _operation = if cmd.starts_with("vault")
+        || matches!(
+            cmd,
+            "init"
+                | "scan"
+                | "scheduled"
+                | "profile"
+                | "confirm"
+                | "merge"
+                | "preference"
+                | "clear"
+        ) {
         Some(safety::operation_lock(path)?)
     } else {
         None
@@ -115,6 +128,7 @@ pub fn request(q: Value) -> Result<Value> {
     let mut db = store::open(path)?;
     let id = q["id"].as_i64().unwrap_or_default();
     match cmd {
+        s if s.starts_with("vault") => vault::handle(&db, &q),
         "scheduled" => schedule::tick(&mut db, schedule::now()?),
         "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
         "media" => media::list(&db, id, &q),
