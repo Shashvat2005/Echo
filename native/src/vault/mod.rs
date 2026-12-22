@@ -36,9 +36,7 @@ fn input(p: &str) -> Result<PathBuf> {
         path.is_absolute() && !files::invalid(&fs::symlink_metadata(path)?, true),
         "Unavailable or linked location"
     );
-    let full = fs::canonicalize(path)?;
-    files::safe_path(&full)?;
-    Ok(full)
+    files::selected_path(path)
 }
 fn dir(p: &str) -> Result<PathBuf> {
     let root = input(p)?;

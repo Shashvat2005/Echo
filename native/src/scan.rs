@@ -97,8 +97,7 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
                 p.is_absolute() && !protected(p) && !invalid(&fs::symlink_metadata(p)?, true),
                 "Protected, offline or linked folder"
             );
-            let p = fs::canonicalize(p)?;
-            safe_path(&p)?;
+            let p = selected_path(p)?;
             ensure!(p.is_dir(), "Select a folder");
             Ok(p)
         })();

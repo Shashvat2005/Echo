@@ -4,25 +4,15 @@
 
 ## Build on an isolated Windows 10 or 11 x64 machine
 
-Install Flutter stable, Rust MSVC with rustfmt and Clippy, Visual Studio with Desktop development with C++, Python 3 and Inno Setup 6. Use a disposable local NTFS workspace outside AppData, Windows and Program Files. In PowerShell at the repository root, keep the generated fixture path for this session only.
+Follow [the toolchain and generated fixture setup](../BUILDING.md), including the shared checks. Build from PowerShell at the repository root.
 
 ```powershell
-$fixture = Join-Path (Get-Location) ("build\echo-temp-" + [guid]::NewGuid())
-New-Item -Path $fixture -ItemType Directory -Force | Out-Null
-$env:TEMP = $fixture
-$env:TMP = $fixture
-flutter pub get
-cargo fmt --manifest-path native/Cargo.toml --check
-cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
-cargo test --locked --manifest-path native/Cargo.toml
-flutter analyze
-flutter test
-flutter build windows --release
-python tool\smoke.py build\windows\x64\runner\Release\echo_core.dll
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" tool\windows.iss
+flutter build windows --release --no-pub
+python tool/smoke.py build/windows/x64/runner/Release/echo_core.dll
+pwsh -File tool/WindowsBuild.ps1
 ```
 
-Keep all files beside `build\windows\x64\runner\Release\echo.exe`. The installer target is `build\dist\Echo-0.4.0-x64.exe`. Stop on the first failure. The [workflow](../.github/workflows/desktop.yml) defines these checks and compilation on a Windows runner. No remote run was started.
+Keep the full Release tree together. The packaging script stages x64 MSVC runtime DLLs and uses Inno Setup to create `build/dist/Echo-0.4.0+7-Windows-x64-Setup.exe`. The [Windows workflow](../.github/workflows/build-windows.yml) runs installed-file, GUI launch, repair and uninstall checks in a disposable hosted environment. Run the smoke script only there. The installer is per-user and includes Start menu shortcuts and an optional desktop shortcut. Keep a backup before upgrading. SmartScreen may warn about an unsigned development build.
 
 ## What to verify
 

@@ -49,7 +49,11 @@ pub fn allow_write(db: &Connection, path: &Path) -> Result<()> {
         let key = |p: &Path| {
             let s = p.to_string_lossy().to_lowercase();
             #[cfg(windows)]
-            let s = s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned();
+            let s = if let Some(unc) = s.strip_prefix(r"\\?\unc\") {
+                format!(r"\\{unc}")
+            } else {
+                s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+            };
             std::path::PathBuf::from(s)
         };
         let lower = key(path);
@@ -248,6 +252,14 @@ pub fn trash(path: &str) -> Result<()> {
         ensure!(
             path.as_bytes().get(1) == Some(&b':'),
             "Only local drive paths can be recycled"
+        );
+        // Drive letters may be mapped network shares. Do not ask the Shell to
+        // recycle remotely, or silently shorten an extended-length pathname.
+        let drive = [u16::from(path.as_bytes()[0]), 58, 92, 0];
+        let kind = windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(drive.as_ptr());
+        ensure!(
+            matches!(kind, 2 | 3) && path.encode_utf16().count() < 260,
+            "Recycling requires a local fixed or removable drive and a Shell-compatible path"
         );
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
         let source: ITransferSource = item.GetParent()?.BindToHandler(None, &BHID_Transfer)?;

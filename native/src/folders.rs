@@ -152,8 +152,7 @@ fn directory(p: &str) -> Result<PathBuf> {
         !invalid(&fs::symlink_metadata(p)?, true),
         "Linked or offline folder"
     );
-    let root = fs::canonicalize(p)?;
-    safe_path(&root)?;
+    let root = selected_path(Path::new(p))?;
     ensure!(root.is_dir(), "Select a folder");
     Ok(root)
 }

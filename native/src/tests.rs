@@ -621,6 +621,27 @@ fn volume_and_unavailable_locations() -> Result<()> {
 
 #[cfg(windows)]
 #[test]
+fn windows_rejects_a_junction_above_a_selected_folder() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let original = t.path().join("original");
+    let junction = t.path().join("redirect");
+    fs::create_dir_all(original.join("project"))?;
+    let status = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:ECHO_LINK -Target $env:ECHO_TARGET | Out-Null"])
+        .env("ECHO_LINK", &junction)
+        .env("ECHO_TARGET", &original)
+        .status()?;
+    ensure!(status.success(), "Failed to create fixture junction");
+    assert!(files::selected_path(&original.join("project")).is_ok());
+    assert!(files::selected_path(&junction.join("project")).is_err());
+    assert!(files::selected_path(&junction).is_err());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_generated_files_and_offline_attributes() -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{

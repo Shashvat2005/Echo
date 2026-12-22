@@ -1,36 +1,94 @@
-# Echo 0.4.0
+<p align="center"><img src="assets/mark.png" width="92" alt="Echo logo"></p>
 
-Echo finds duplicate files, compares folders and archives development projects across locations you select. All three workflows run locally. The local macOS development build is for evaluation with generated copies. Avoid personal cleanup. The macOS native adapter passed a disposable Trash test. Picker confirmation and the complete sandboxed cleanup workflow still need manual testing. Windows is source-only.
+# Echo
 
-See [feature evidence](FEATURE_MATRIX.md), [before and after screens](docs/screens/README.md), [benchmarks](BENCHMARKS.md), [macOS verification](docs/RELEASE.md) and [Windows build steps](docs/WINDOWS.md).
+Find duplicate files, compare folders across drives and archive development projects. Echo works locally and shows which files will stay before you approve a change.
+
+[![Desktop CI](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml)
+![Build](https://img.shields.io/badge/0.4.0%2B7-development-12675B)
+![macOS](https://img.shields.io/badge/macOS-13%2B%20universal-25464C)
+![Windows](https://img.shields.io/badge/Windows-x64%20target-25464C)
+
+<!-- downloads:start -->
+## Downloads
+
+| Platform | Development build | Installation |
+| --- | --- | --- |
+| [macOS](https://github.com/Shashvat2005/Echo/tree/macos) | Universal DMG pending publication | [Apple silicon and Intel](docs/RELEASE.md) |
+| [Windows](https://github.com/Shashvat2005/Echo/tree/windows) | x64 installer pending native verification | [Windows 10 and 11 target](docs/WINDOWS.md) |
+<!-- downloads:end -->
+
+> **Development preview.** Evaluate with generated folders or disposable copies. Keep independent backups. Avoid using this build for personal file cleanup.
+
+![Review exact duplicate locations and choose a surviving copy](docs/screens/after/light/review.png)
+
+## Compare files and folders
+
+- **Exact duplicates** – Review matching content even when filenames differ. Compare size, location and modification time. Apply retention rules, protect locations and inspect the proposed changes.
+- **Folders** – Look for shared content across locations. Switch from quick suggestions to paged direct or recursive results. Preview conflicts before copying unique files.
+- **Photos and media** – Inspect paired images with linked zoom, tonal extremes and limited EXIF details. Video and audio hints require local FFmpeg tools. Similarity never authorizes cleanup.
+- **Recovery** – History records attempts and interruptions. Eligible completed operations can restore file contents from a verified surviving copy without replacing an existing file.
 
 ## Project Vault
-Choose **Project Vault** in the sidebar. Select locations, compare estimated exclusions, inspect projects and prepare an exact preview. Archive project keeps the original. Clean project and Archive and free space have separate safeguards. Reopen ZIPs in Archive library to verify, import or restore source. Echo never installs dependencies. ZIPs are unencrypted. Keep the original and an independent backup.
 
-Read [Project Vault](PROJECT_VAULT.md) for technology support, exclusion evidence, archive limits and tested builds. See the [screenshots](docs/screens/vault/README.md). Ordinary photos and RAW files remain available through the filesystem. Managed Apple Photos libraries are protected and integration is out of scope.
+Start with **Savings** to see which projects have the most confidently identified generated files. Expand a workspace to review nested projects without counting them twice. Inspect the exact exclusions and sensitive files before creating a ZIP.
 
-## Build
-Use Flutter stable with Dart 3.12 or later and a current stable Rust toolchain. The development Mac used Flutter 3.44.6, Dart 3.12.2, Xcode 27.3 and Rust 1.100.1. In this workspace, run `source .local/env` from the repository root if Rust is not on PATH. On other systems use a normal rustup installation.
+![Project Vault inventory ordered by estimated savings](docs/screens/vault/dark-projects.png)
 
-```sh
-flutter pub get
-cargo test --locked --manifest-path native/Cargo.toml
-flutter analyze
-flutter test
+**Archive project** keeps the source. Each ZIP contains a machine-readable manifest and a restoration guide. Echo checks retained bytes, reopens the archive and checks the source again. The library can verify, import and extract ZIPs into new folders. Dependency commands are suggestions and never execute automatically.
+
+**Clean project** requires approval for eligible artifacts. **Archive and free space** requires another confirmation after verification. Incomplete metadata or linked history can prevent this step. Many installed dependencies are intentionally retained.
+
+Detection includes Flutter, Dart, Node.js, React, Next.js, Vue, Angular, Python, Java, Kotlin, Spring Boot, Maven, Gradle, Android, Rust, Go, Swift, C/C++, .NET, PHP, Ruby and Unity. Detection, exclusion and rebuild coverage differ. See the [ecosystem matrix](PROJECT_VAULT.md), [Vault gallery](docs/screens/vault/README.md) and [desktop captures](docs/screens/README.md).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    UI[Flutter desktop · Riverpod] -->|Dart FFI and isolates| Core[Rust engine]
+    UI -->|Platform channels| Shell[Finder and Explorer]
+    Core --> Scan[Rayon scans · BLAKE3 · media review]
+    Core --> Vault[ZIP64 · manifest · restore]
+    Core --> Store[(SQLite index and journal)]
+    Core -->|Confirmed plan and fresh checks| Bin[Native Trash or Recycle Bin]
 ```
 
-Echo requires macOS 13 or later. For macOS builds install both Rust targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Run `flutter run -d macos`. Run `tool/dmg.sh` for a local release disk image in build/dist. The current package is `Echo-0.4.0+7.dmg`. Earlier images remain alongside it. The script verifies the local signature and entitlements, both CPU slices of the runner and frameworks, a generated scan, merge and project round trip through the bundled library and the image checksum. Run `tool/verify_macos.sh` to check an existing mounted-image build. It leaves existing images untouched. The project uses a scoped lipo compatibility script for Xcode 27.3 that checks each requested slice individually. The local image is not notarized.
+The Dart build hook bundles the Rust library. The [architecture notes](ARCHITECTURE.md) describe caching, platform boundaries and operation locking.
 
-On Windows 10/11 x64 install Visual Studio with Desktop development with C++, Flutter and Rust MSVC. Use `flutter run -d windows` or `flutter build windows --release`, then compile tool/windows.iss with Inno Setup 6. Keep the entire Release directory together.
+## Build and test
 
-## Use
-Choose one or more folders and expand Scan settings to adjust scope, filters, image matching and workers. Choose Save settings to create a profile. On macOS, Remember read access on this Mac stores optional read-only bookmarks for the chosen folders. Remove the profile to release its remembered access. Reconnect missing drives and select changed folders again. Review groups and inspect the paths selected for recycling. Select page applies a retention rule to the displayed page. Use Custom selection to restrict the page to copies inside or outside a folder, combine retention and tie-breaking rules and save a named preset. Selection requires a separate review and confirmation. History records attempts. Compare uses a separate two-folder preview and never moves the source.
+Install Flutter 3.44.6 and Rust 1.100.1 with rustfmt and Clippy. Use Xcode on macOS or Visual Studio 2022 with Desktop development with C++ on Windows. Follow [the build guide](BUILDING.md) for platform setup and test directories.
 
-For a manual comparison, open Compare and choose Files or Folders. In Review → Folders, choose **Quick suggestions** to sample nearby matches or **All folder pairs** to list direct overlaps across the scan. **Include subfolders** counts descendants while excluding ancestor versus descendant pairs. Use Compare for a fresh check. Merge previews let you keep both names or skip conflicting names. Copies preserve file content only. Check source metadata before relying on a copy. Photo and media similarity respect the selected root scope. Photo previews report the percentage of sampled pixels near black and white. In Preferences, add protected folders before reviewing copies. A profile can run hourly, daily or weekly while Echo is open. Scheduled scans only update History. Local completion alerts are opt-in.
+```sh
+flutter pub get --enforce-lockfile
+cargo fmt --manifest-path native/Cargo.toml --check
+cargo clippy --locked --manifest-path native/Cargo.toml --all-targets -- -D warnings
+cargo test --locked --manifest-path native/Cargo.toml
+flutter analyze --no-pub
+flutter test --no-pub
+```
 
-Image comparison uses Rust decoders and macOS ImageIO for HEIC/HEIF. Optional video and audio analysis looks for ffmpeg and ffprobe in /opt/homebrew/bin, /usr/local/bin or /usr/bin on macOS, and C:\Program Files\FFmpeg\bin or C:\ffmpeg\bin on Windows. Access may be restricted by sandbox policies. No downloads occur during scanning. Paths, fingerprints and optional bookmarks persist in a local SQLite file without application-level encryption. Preferences shows its location. Keep that index private. Only exact-file groups can enter duplicate cleanup. Similarity, resolution and edge contrast are inspection hints. Recovered space depends on shared storage and bin retention. macOS can require selecting a folder again after relaunch. See FEATURE_MATRIX.md and PROGRESS.md for verification limits.
+Run `flutter run -d macos` or `flutter run -d windows`. Package a universal app with `tool/dmg.sh`. For Windows run `flutter build windows --release` followed by `pwsh -File tool/WindowsBuild.ps1`.
 
-## Recovery
-**History → File operations → Restore copy** can recreate file contents for newly recorded successful duplicate recycling. Confirm both paths. The retained copy and original parent must still match. The destination must be empty. Use the OS bin for the original metadata and for older operations without proof. This action leaves the bin untouched.
+## Measurements
 
-An interrupted scan is marked in History. Choose Reuse settings to rescan. Check the source and destination for interrupted operations. Echo does not replay them automatically. If SQLite reports a corrupt index, Start a new index creates a separate database and preserves the previous files. Restore protection preferences before resuming cleanup.
+Single generated-data runs on an Apple M2 Pro with 16 GB of memory and local APFS. Results depend on the filesystem, caches and file mix.
+
+| Workload | Observed result |
+| --- | --- |
+| 10,000-file duplicate scan | 428 ms initial, 185 ms warm |
+| 3,003-file project | 50,564,134 bytes → 16,367,119-byte verified ZIP |
+| Write, verify and recheck | 612.2 ms |
+| Verify and restore | 565.4 ms |
+
+The ZIP was **67.63% smaller** through exclusions and compression. The original remained, so no physical space was reclaimed. [Methodology and additional results](BENCHMARKS.md)
+
+## Privacy and limitations
+
+The SQLite database can contain paths, hashes and optional access bookmarks. Both the database and project ZIPs are unencrypted. An archive can include secrets. Keep exports private and review restored source before running it.
+
+Exact cleanup requires a confirmed plan, an independent survivor, fresh identity and byte checks, a journal and a native bin. There is no permanent-delete fallback. Another program can still change a path after the final check. OS bin retention and filesystem metadata vary. See [safety and coverage](FEATURE_MATRIX.md) and [security reporting](SECURITY.md).
+
+## Roadmap and contributions
+
+Next priorities are interactive recovery tests on both desktops, removable-drive reconnects, better metadata preservation and distribution signing. [Contribute on main](CONTRIBUTING.md) with a reproducible generated fixture and the relevant platform checks. [Change history](CHANGELOG.md) · [Release process](docs/releasing.md)

@@ -100,6 +100,16 @@ pub fn invalid(m: &Metadata, hidden: bool) -> bool {
     use std::os::windows::fs::MetadataExt;
     m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000 | if hidden { 0 } else { 2 }) != 0
 }
+/// Reject Windows reparse points before canonicalization can hide the hop.
+/// macOS has system aliases such as /var, so inspect its resolved tree.
+pub fn selected_path(p: &Path) -> Result<std::path::PathBuf> {
+    #[cfg(windows)]
+    safe_path(p)?;
+    let resolved = fs::canonicalize(p)?;
+    safe_path(&resolved)?;
+    Ok(resolved)
+}
+
 pub fn safe_path(p: &Path) -> Result<()> {
     ensure!(
         p.is_absolute()
@@ -308,8 +318,7 @@ pub fn compare(q: &Value) -> Result<Value> {
             !invalid(&fs::symlink_metadata(p)?, true),
             "Select a local regular file"
         );
-        let full = fs::canonicalize(p)?;
-        safe_path(&full)?;
+        let full = selected_path(p)?;
         inspect(
             full.to_str()
                 .ok_or_else(|| anyhow::anyhow!("Unsupported path"))?,
@@ -358,7 +367,7 @@ pub fn compare(q: &Value) -> Result<Value> {
 /// Match the same device identity used during indexing even when the chosen
 /// folder is several levels below the volume's mount point.
 pub fn volume(path: &str) -> Result<Value> {
-    let root = fs::canonicalize(path)?;
+    let root = selected_path(Path::new(path))?;
     let (id, _) = directory_identity(&root)?;
     Ok(json!({"volume":id.to_string()}))
 }

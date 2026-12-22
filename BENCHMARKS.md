@@ -80,7 +80,7 @@ Peak RSS fell by about 26% between the first and final measurements. Comparison 
 
 ## Project Vault · 0.4.0
 
-Generated runs on an Apple M2 Pro with 16 GB memory, local APFS and the ARM64 release core from 28f9183. [Reproduction](docs/RELEASE.md) uses the [Python harness](tool/vault_bench.py). Times are single observations with ordinary filesystem caches. RSS includes Python, fixture creation and Rust. The processing rate divides retained MiB by creation time including verification and source rechecks. Discovery and size calculation form one native call.
+Generated runs on an Apple M2 Pro with 16 GB memory, local APFS and the ARM64 release core from 12d2c30. [Reproduction](docs/RELEASE.md) uses the [Python harness](tool/vault_bench.py). Times are single observations with ordinary filesystem caches. RSS includes Python, fixture creation and Rust. The processing rate divides retained MiB by creation time including verification and source rechecks. Discovery and size calculation form one native call.
 
 | Measured quantity | Mixed project | ZIP64 boundary |
 |---|---:|---:|
@@ -105,7 +105,7 @@ The profile scroll probe used 3,000 in-memory project rows and a five-second, 24
 
 An ordinary 10,000-file duplicate run measured 428 ms initial, 185 ms incremental, 10,000 cache hits, zero warm file bytes and 306 µs to cancel. The historical 10,000-file row was 481 and 178 ms. A single pair of runs cannot establish a sustained speed change.
 
-## Echo 0.4.0 build 7 · 4837eca
+## Echo 0.4.0 build 7 · 4590cb4
 
 Same machine, generators and measurement boundaries as above. The ARM64 library came from the verified release app. Each timing is one observation. The ZIP64 run exercises the file-size boundary using sparse zeros, so its compression rate is unrepresentative.
 

@@ -1,0 +1,69 @@
+name: Windows x64
+on:
+  workflow_call:
+  workflow_dispatch:
+  push:
+    branches: [windows]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    branches: [windows]
+permissions:
+  contents: read
+concurrency:
+  group: echo-windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check Visual Studio Desktop C++ tools
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio C++ workload is missing' }
+          Write-Host "Using $vs"
+      - uses: ./.github/actions/check
+      - name: Build x64 Flutter and exercise the packaged Rust DLL
+        shell: pwsh
+        run: |
+          flutter build windows --release --no-pub
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tool/smoke.py build/windows/x64/runner/Release/echo_core.dll
+      - name: Install verified Inno Setup 6.7.4
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.4.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $setup
+          if ((Get-FileHash $setup -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Unexpected Inno Setup download digest'
+          }
+          $proc = Start-Process $setup -Wait -PassThru -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS'
+          if ($proc.ExitCode) { throw "Inno Setup install failed with $($proc.ExitCode)" }
+      - name: Package x64 setup
+        shell: pwsh
+        run: ./tool/WindowsBuild.ps1
+      - name: Install, test the installed engine, launch, reinstall and uninstall
+        shell: pwsh
+        env:
+          ECHO_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./tool/WindowsSmoke.ps1
+      - name: Record installer digest and source
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem build/dist -Filter 'Echo-*-Windows-x64-Setup.exe')
+          if ($files.Count -ne 1) { throw 'Expected exactly one installer' }
+          $sha = (Get-FileHash $files[0] -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$sha  $($files[0].Name)" | Set-Content build/dist/SHA256SUMS.txt -Encoding ascii
+          $env:GITHUB_SHA | Set-Content build/dist/SOURCE.txt -Encoding ascii
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: Echo-Windows-x64
+          path: build/dist/
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
