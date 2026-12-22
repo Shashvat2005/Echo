@@ -1,0 +1,172 @@
+use super::*;
+use rusqlite::{Connection, Row, params};
+pub fn open(path: &str) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(Duration::from_secs(3))?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-16384; PRAGMA temp_store=FILE;")?;
+    let version: i64 = db.query_row("pragma user_version", [], |r| r.get(0))?;
+    ensure!(version <= 2, "Newer database version");
+    if version == 0 {
+        db.execute_batch(include_str!("schema.sql"))?;
+    }
+    if version < 2 {
+        db.execute_batch("BEGIN IMMEDIATE;
+ CREATE TABLE media_cache(path TEXT PRIMARY KEY,stamp TEXT,duration INTEGER,fp TEXT) WITHOUT ROWID;
+ CREATE TABLE media_pairs(scan INTEGER,a INTEGER,b INTEGER,distance INTEGER,ms1 INTEGER,ms2 INTEGER);
+ CREATE INDEX media_results ON media_pairs(scan,distance);
+ CREATE TABLE preferences(name TEXT PRIMARY KEY,value TEXT);
+ PRAGMA user_version=2; COMMIT;")?;
+    }
+    Ok(db)
+}
+pub fn collect<P: rusqlite::Params>(
+    db: &Connection,
+    sql: &str,
+    p: P,
+    f: impl FnMut(&Row) -> rusqlite::Result<Value>,
+) -> Result<Vec<Value>> {
+    let mut stmt = db.prepare_cached(sql)?;
+    Ok(stmt
+        .query_map(p, f)?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
+    match cmd {
+        "init" => {
+            db.execute_batch(
+                "UPDATE scans SET state='Interrupted' WHERE state='Running';
+ UPDATE journal SET state='Interrupted — check both locations' WHERE state='Pending';",
+            )?;
+        }
+        "clear" => {
+            db.execute_batch(
+                "DELETE FROM cache; DELETE FROM media_cache; PRAGMA wal_checkpoint(TRUNCATE);",
+            )?;
+        }
+        "preference" => {
+            db.execute(
+                "INSERT OR REPLACE INTO preferences VALUES(?,?)",
+                params![string(q, "name")?, q["value"].to_string()],
+            )?;
+        }
+        "profile" => {
+            let name = string(q, "name")?.trim();
+            ensure!(!name.is_empty(), "Enter a name");
+            if q["options"].is_null() {
+                db.execute("DELETE FROM profiles WHERE name=?", [name])?;
+            } else {
+                db.execute(
+                    "INSERT OR REPLACE INTO profiles VALUES(?,?)",
+                    params![name, q["options"].to_string()],
+                )?;
+            }
+        }
+        "issues" => {
+            return Ok(
+                json!({"rows":collect(db,"SELECT path,message FROM issues WHERE scan=? LIMIT 100 OFFSET ?",params![q["id"].as_i64(),q["offset"].as_i64().unwrap_or(0)],|r|Ok(json!({"path":r.get::<_,String>(0)?,"message":r.get::<_,String>(1)?})))?}),
+            );
+        }
+        "history" => {
+            return Ok(
+                json!({"rows":collect(db,"SELECT kind,path,other,state,created FROM journal ORDER BY rowid DESC LIMIT 100 OFFSET ?",[q["offset"].as_i64().unwrap_or(0)],|r|Ok(json!({"kind":r.get::<_,String>(0)?,"path":r.get::<_,String>(1)?,"other":r.get::<_,String>(2)?,"state":r.get::<_,String>(3)?,"created":r.get::<_,i64>(4)?})))?}),
+            );
+        }
+        _ => {}
+    }
+    let profiles = collect(
+        db,
+        "SELECT name,options FROM profiles ORDER BY name",
+        [],
+        |r| Ok(json!({"name":r.get::<_,String>(0)?,"options":decode(r,1)?})),
+    )?;
+    let scans = collect(
+        db,
+        "SELECT id,created,options,state,stats FROM scans ORDER BY id DESC LIMIT 100 OFFSET ?",
+        [q["offset"].as_i64().unwrap_or(0)],
+        |r| {
+            Ok(
+                json!({"id":r.get::<_,i64>(0)?,"created":r.get::<_,i64>(1)?,"options":decode(r,2)?,"state":r.get::<_,String>(3)?,"stats":decode(r,4)?}),
+            )
+        },
+    )?;
+    let mut preferences = json!({});
+    for row in collect(db, "SELECT name,value FROM preferences", [], |r| {
+        Ok(json!([r.get::<_, String>(0)?, decode(r, 1)?]))
+    })? {
+        preferences[row[0].as_str().unwrap()] = row[1].clone();
+    }
+    Ok(json!({"profiles":profiles,"scans":scans,"preferences":preferences}))
+}
+fn decode(r: &Row, i: usize) -> rusqlite::Result<Value> {
+    Ok(serde_json::from_str(&r.get::<_, String>(i)?).unwrap_or_default())
+}
+pub fn overview(db: &Connection, id: i64) -> Result<Value> {
+    let mut out=db.query_row("SELECT options,stats,state FROM scans WHERE id=?",[id],|r|Ok(json!({"id":id,"options":decode(r,0)?,"stats":decode(r,1)?,"state":r.get::<_,String>(2)?})))?;
+    out["types"] = json!(collect(
+        db,
+        "SELECT category,count(*),sum(size),sum(gid IS NOT NULL) FROM files WHERE scan=? GROUP BY category ORDER BY sum(size) DESC",
+        [id],
+        |r| Ok(
+            json!({"category":r.get::<_,String>(0)?,"count":r.get::<_,i64>(1)?,"bytes":r.get::<_,i64>(2)?,"copies":r.get::<_,i64>(3)?})
+        )
+    )?);
+    let (g, b): (i64, i64) = db.query_row(
+        "SELECT count(*),coalesce(sum(waste),0) FROM groups WHERE scan=?",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    out["groups"] = json!(g);
+    out["redundant"] = json!(b);
+    Ok(out)
+}
+pub fn file_json(r: &Row) -> rusqlite::Result<Value> {
+    Ok(
+        json!({"id":r.get::<_,i64>(0)?,"path":r.get::<_,String>(1)?,"modified":r.get::<_,i64>(2)?,"allocated":r.get::<_,i64>(3)?,"links":r.get::<_,i64>(4)?,"category":r.get::<_,String>(5)?,"size":r.get::<_,i64>(6)?,"width":r.get::<_,Option<i64>>(7)?,"height":r.get::<_,Option<i64>>(8)?}),
+    )
+}
+pub const FIELDS: &str = "id,path,modified,allocated,links,category,size,width,height";
+pub fn groups(db: &Connection, id: i64, q: &Value) -> Result<Value> {
+    let cat = q["category"].as_str().unwrap_or("");
+    let term = q["term"].as_str().unwrap_or("").to_lowercase();
+    let order = match q["sort"].as_str() {
+        Some("Copies") => "copies DESC",
+        Some("Size") => "size DESC",
+        Some("Name") => "name COLLATE NOCASE",
+        _ => "waste DESC",
+    };
+    let filter = if cat.is_empty() && term.is_empty() {
+        ""
+    } else {
+        "AND EXISTS (SELECT 1 FROM files f WHERE f.gid=g.id AND (?2='' OR f.category=?2) AND instr(lower(f.path),?3)>0)"
+    };
+    let sql = format!(
+        "SELECT id,hash,size,copies FROM groups g WHERE scan=?1 {filter} ORDER BY {order},id LIMIT ?4 OFFSET ?5"
+    );
+    let mut items = collect(
+        db,
+        &sql,
+        params![
+            id,
+            cat,
+            term,
+            q["limit"].as_i64().unwrap_or(30).clamp(1, 100),
+            q["offset"].as_i64().unwrap_or_default()
+        ],
+        |r| {
+            Ok(
+                json!({"id":r.get::<_,i64>(0)?,"hash":r.get::<_,String>(1)?,"size":r.get::<_,i64>(2)?,"copies":r.get::<_,i64>(3)?}),
+            )
+        },
+    )?;
+    for g in &mut items {
+        let rows = collect(
+            db,
+            &format!("SELECT {FIELDS} FROM files WHERE gid=? ORDER BY path"),
+            [g["id"].as_i64()],
+            file_json,
+        )?;
+        g["category"] = rows[0]["category"].clone();
+        g["files"] = Value::Array(rows);
+    }
+    Ok(json!({"groups":items}))
+}

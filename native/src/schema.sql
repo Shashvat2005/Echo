@@ -1,0 +1,18 @@
+BEGIN IMMEDIATE;
+CREATE TABLE scans(id INTEGER PRIMARY KEY,created INTEGER NOT NULL DEFAULT(unixepoch()),options TEXT NOT NULL,state TEXT NOT NULL,stats TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE files(id INTEGER PRIMARY KEY,scan INTEGER NOT NULL REFERENCES scans,root TEXT NOT NULL,path TEXT NOT NULL,dir TEXT NOT NULL,identity TEXT NOT NULL,stamp TEXT NOT NULL,size INTEGER NOT NULL,modified INTEGER,allocated INTEGER,links INTEGER,category TEXT,partial TEXT,hash TEXT,gid INTEGER,fp INTEGER,width INTEGER,height INTEGER,UNIQUE(scan,identity));
+CREATE INDEX sizes ON files(scan,size);
+CREATE INDEX fingerprints ON files(scan,hash);
+CREATE INDEX members ON files(gid);
+CREATE INDEX folders ON files(scan,dir);
+CREATE TABLE cache(path TEXT PRIMARY KEY,stamp TEXT NOT NULL,partial TEXT,hash TEXT,fp INTEGER,width INTEGER,height INTEGER) WITHOUT ROWID;
+CREATE TABLE groups(id INTEGER PRIMARY KEY,scan INTEGER NOT NULL,hash TEXT NOT NULL,scope TEXT NOT NULL,name TEXT,size INTEGER,copies INTEGER,waste INTEGER,UNIQUE(scan,hash,scope));
+CREATE INDEX largest ON groups(scan,waste DESC);
+CREATE TABLE issues(scan INTEGER,path TEXT,message TEXT);
+CREATE INDEX problems ON issues(scan);
+CREATE TABLE profiles(name TEXT PRIMARY KEY,options TEXT NOT NULL);
+CREATE TABLE journal(kind TEXT,path TEXT,other TEXT,state TEXT,created INTEGER DEFAULT(unixepoch()));
+CREATE TABLE similar(scan INTEGER,a INTEGER,b INTEGER,distance INTEGER);
+CREATE INDEX pairs ON similar(scan,distance);
+PRAGMA user_version=1;
+COMMIT;

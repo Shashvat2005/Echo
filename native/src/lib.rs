@@ -1,0 +1,133 @@
+mod files;
+mod folders;
+mod media;
+mod safety;
+mod scan;
+mod similarity;
+mod store;
+use anyhow::{Result, bail, ensure};
+use serde_json::{Value, json};
+use std::{
+    ffi::{CStr, CString, c_char},
+    sync::{
+        LazyLock, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+#[derive(Default, serde::Serialize)]
+struct Progress {
+    phase: String,
+    path: String,
+    files: u64,
+    bytes: u64,
+    read: u64,
+    skipped: u64,
+    done: u64,
+    total: u64,
+    hits: u64,
+    #[serde(skip)]
+    start: Option<Instant>,
+}
+static PROGRESS: LazyLock<Mutex<Progress>> = LazyLock::new(Default::default);
+static CANCEL: AtomicBool = AtomicBool::new(false);
+static PAUSE: AtomicBool = AtomicBool::new(false);
+static JOB: Mutex<()> = Mutex::new(());
+fn progress() -> std::sync::MutexGuard<'static, Progress> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner())
+}
+fn status() -> Value {
+    let p = progress();
+    let mut out = json!(&*p);
+    out["elapsed"] = json!(p.start.map_or(0, |i| i.elapsed().as_millis()));
+    out["paused"] = json!(PAUSE.load(Relaxed));
+    out["cancelled"] = json!(CANCEL.load(Relaxed));
+    out
+}
+fn check() -> Result<()> {
+    while PAUSE.load(Relaxed) && !CANCEL.load(Relaxed) {
+        std::thread::sleep(Duration::from_millis(40))
+    }
+    ensure!(!CANCEL.load(Relaxed), "Cancelled");
+    Ok(())
+}
+fn stage(name: &str, n: u64) {
+    let mut p = progress();
+    p.phase = name.into();
+    p.total = n;
+    p.done = 0;
+    p.path.clear();
+}
+fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
+    v[k].as_str().ok_or_else(|| anyhow::anyhow!("Missing {k}"))
+}
+pub fn request(q: Value) -> Result<Value> {
+    let cmd = string(&q, "cmd")?;
+    match cmd {
+        "status" => return Ok(status()),
+        "cancel" => {
+            CANCEL.store(true, Relaxed);
+            return Ok(status());
+        }
+        "pause" => {
+            PAUSE.fetch_xor(true, Relaxed);
+            return Ok(status());
+        }
+        _ => {}
+    }
+    let _job = JOB.try_lock().map_err(|_| anyhow::anyhow!("Engine busy"))?;
+    PAUSE.store(false, Relaxed);
+    CANCEL.store(false, Relaxed);
+    *progress() = Progress {
+        start: Some(Instant::now()),
+        phase: "Preparing".into(),
+        ..Default::default()
+    };
+    let mut db = store::open(string(&q, "db")?)?;
+    let id = q["id"].as_i64().unwrap_or_default();
+    match cmd {
+        "scan" => scan::run(&mut db, serde_json::from_value(q["options"].clone())?),
+        "media" => media::list(&db, id, &q),
+        "preview" => similarity::preview(&db, id),
+        "groups" => store::groups(&db, id, &q),
+        "overview" => store::overview(&db, id),
+        "plan" => safety::plan(&db, id, &q),
+        "confirm" => safety::confirm(&db, &q, safety::trash),
+        "compare" | "mergePlan" | "merge" => folders::handle(&db, &q),
+        "similar" => similarity::list(&db, id, &q),
+        "library" | "preference" | "profile" | "clear" | "init" | "history" | "issues" => {
+            store::library(&db, cmd, &q)
+        }
+        _ => bail!("Unknown operation"),
+    }
+}
+
+/// # Safety
+/// Input must be a live, NUL-terminated UTF-8 request. Free returned memory once via echo_free.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn echo_call(input: *const c_char) -> *mut c_char {
+    let response = std::panic::catch_unwind(|| -> Result<Value> {
+        ensure!(!input.is_null(), "Empty request");
+        request(serde_json::from_slice(
+            unsafe { CStr::from_ptr(input) }.to_bytes(),
+        )?)
+    });
+    let value = match response {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => json!({"error":format!("{e:#}")}),
+        Err(_) => json!({"error":"Engine interrupted"}),
+    };
+    CString::new(value.to_string()).unwrap().into_raw()
+}
+/// # Safety
+/// Only accepts a non-freed pointer returned by echo_call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn echo_free(p: *mut c_char) {
+    if !p.is_null() {
+        drop(unsafe { CString::from_raw(p) })
+    }
+}
+
+#[cfg(test)]
+mod tests;

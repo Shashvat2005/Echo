@@ -1,0 +1,244 @@
+use super::*;
+use std::{fs, sync::Mutex};
+use tempfile::tempdir;
+static RUN: Mutex<()> = Mutex::new(());
+fn send(db: &str, mut value: Value) -> Value {
+    value["db"] = json!(db);
+    request(value).unwrap()
+}
+fn scan(db: &str, roots: Value) -> Value {
+    send(db, json!({"cmd":"scan","options":{"roots":roots}}))
+}
+fn groups(db: &str, id: i64) -> Vec<Value> {
+    send(db, json!({"cmd":"groups","id":id}))["groups"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn exact_stages_and_cache() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("資料");
+    fs::create_dir_all(p.join("B"))?;
+    for (name, content) in [
+        ("α.txt", "abcd"),
+        ("B/copy", "abcd"),
+        ("other", "wxyz"),
+        ("empty", ""),
+        ("B/z", ""),
+        (".secret", "abcd"),
+    ] {
+        fs::write(p.join(name), content)?;
+    }
+    fs::hard_link(p.join("other"), p.join("B/link"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&p, p.join("B/loop"))?;
+    let mut long = vec![7u8; 1024 * 1024];
+    fs::write(p.join("L"), &long)?;
+    fs::write(p.join("L2"), &long)?;
+    long[400000] = 8;
+    fs::write(p.join("same ends"), &long)?;
+    long.push(0);
+    fs::write(p.join("unique"), &long)?;
+    let roots = json!([p, p.join("B")]);
+    let out = scan(db, roots.clone());
+    assert_eq!(out["groups"], 3);
+    assert_eq!(out["stats"]["files"], 9);
+    assert_eq!(groups(db, 1).len(), 3);
+    let warm = scan(db, roots.clone());
+    assert_eq!(warm["stats"]["read"], 0);
+    fs::write(p.join("B/copy"), "dcba")?;
+    assert_eq!(scan(db, roots)["groups"], 2);
+    let filter = send(
+        db,
+        json!({"cmd":"scan","options":{"roots":[p],"hidden":true,"max":4,"min":4,"exclude":["other"]}}),
+    );
+    assert_eq!(filter["groups"], 1);
+    Ok(())
+}
+#[test]
+fn no_final_copy_and_no_stale_plan() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let p = t.path().join("set");
+    fs::create_dir(&p)?;
+    for s in ["a", "b", "c"] {
+        fs::write(p.join(s), "same")?;
+    }
+    scan(db, json!([p]));
+    let g = groups(db, 1);
+    let ids: Vec<_> = g[0]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["id"].clone())
+        .collect();
+    let plan = |list: &[Value]| request(json!({"db":db,"cmd":"plan","id":1,"selected":list}));
+    assert!(plan(&ids).is_err());
+    assert!(plan(&[ids[0].clone(), ids[0].clone()]).is_err());
+    let c = store::open(db)?;
+    let q = |t: &Value| json!({"db":db,"token":t["token"],"confirmed":true});
+    let stale = q(&plan(&ids[..2])?);
+    fs::write(p.join("c"), "DIFF")?;
+    assert_eq!(safety::confirm(&c, &stale, |_| panic!())?["completed"], 0);
+    assert!(safety::confirm(&c, &stale, |_| panic!()).is_err());
+    fs::write(p.join("c"), "same")?;
+    scan(db, json!([p]));
+    let g = groups(db, 2);
+    let ready = send(
+        db,
+        json!({"cmd":"plan","id":2,"selected":[g[0]["files"][0]["id"],g[0]["files"][1]["id"]]}),
+    );
+    let bin = t.path().join("quarantine");
+    fs::create_dir(&bin)?;
+    let result = safety::confirm(&c, &q(&ready), |s| {
+        fs::rename(s, bin.join(std::path::Path::new(s).file_name().unwrap()))?;
+        Ok(())
+    })?;
+    assert_eq!(result["completed"], 2);
+    assert_eq!(fs::read_to_string(p.join("c"))?, "same");
+    Ok(())
+}
+#[test]
+fn compare_and_safe_merge() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    fs::create_dir_all(a.join("nested"))?;
+    fs::create_dir(&b)?;
+    for (file, s) in [
+        (a.join("same"), "x"),
+        (b.join("renamed"), "x"),
+        (a.join("y"), "a"),
+        (b.join("y"), "b"),
+        (a.join("nested/new"), "hello"),
+    ] {
+        fs::write(file, s)?;
+    }
+    let q = |cmd: &str| send(db, json!({"cmd":cmd,"left":a,"right":b}));
+    assert_eq!(q("compare")["shared"], 1);
+    let plan = q("mergePlan");
+    fs::write(b.join("y (2)"), "late")?;
+    let result = send(
+        db,
+        json!({"cmd":"merge","confirmed":true,"token":plan["token"]}),
+    );
+    assert_eq!(result["completed"], 1);
+    assert_eq!(fs::read_to_string(b.join("nested/new"))?, "hello");
+    assert_eq!(fs::read_to_string(b.join("y (2)"))?, "late");
+    assert!(a.join("nested/new").exists());
+    Ok(())
+}
+#[test]
+fn scopes_and_photos() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("test.sqlite");
+    let db = db.to_str().unwrap();
+    let (a, b) = (t.path().join("a"), t.path().join("b"));
+    fs::create_dir(&a)?;
+    fs::create_dir(&b)?;
+    for file in [a.join("one"), a.join("two"), b.join("one"), b.join("two")] {
+        fs::write(file, "repeat")?;
+    }
+    for (dir, n) in [(&a, 40), (&b, 80)] {
+        image::GrayImage::from_fn(n, n, |x, _| image::Luma([(x * 2) as u8]))
+            .save(dir.join("photo.png"))?;
+    }
+    let q = |scope: &str| {
+        send(
+            db,
+            json!({"cmd":"scan","options":{"roots":[a,b],"scope":scope,"images":true}}),
+        )
+    };
+    assert_eq!(q("across")["groups"], 1);
+    assert_eq!(q("within")["groups"], 2);
+    assert_eq!(
+        send(db, json!({"cmd":"similar","id":1}))["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn media_samples() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(ffmpeg) = media::tool("ffmpeg") else {
+        eprintln!("FFmpeg unavailable, media integration skipped");
+        return Ok(());
+    };
+    let t = tempdir()?;
+    let db = t.path().join("db");
+    let db = db.to_str().unwrap();
+    let root = t.path().join("samples");
+    fs::create_dir(&root)?;
+    for (i, ext) in ["wav", "wav", "mp4", "mp4"].iter().enumerate() {
+        let input = if i < 2 {
+            "sine=frequency=400:duration=2"
+        } else {
+            "testsrc2=duration=2:size=96x64:rate=10"
+        };
+        let result = std::process::Command::new(&ffmpeg)
+            .args([
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                input,
+                "-metadata",
+                &format!("title=sample{i}"),
+            ])
+            .arg(root.join(format!("clip{i}.{ext}")))
+            .status()?;
+        ensure!(result.success(), "Fixture generation failed");
+    }
+    let result = send(
+        db,
+        json!({"cmd":"scan","options":{"roots":[root],"media":true}}),
+    );
+    let issues = send(db, json!({"cmd":"issues","id":1}));
+    assert_eq!(result["stats"]["skipped"], 0, "{issues}");
+    let media = send(db, json!({"cmd":"media","id":1}));
+    assert_eq!(media["rows"].as_array().unwrap().len(), 2);
+    Ok(())
+}
+#[test]
+fn interrupted_history_and_profiles() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let conn = store::open(db)?;
+    conn.execute_batch("INSERT INTO scans(options,state) VALUES('{}','Running'); INSERT INTO journal VALUES('Merge','source','destination','Pending',0)")?;
+    let result = send(db, json!({"cmd":"init"}));
+    assert_eq!(result["scans"][0]["state"], "Interrupted");
+    let history = send(db, json!({"cmd":"history"}));
+    assert!(
+        history["rows"][0]["state"]
+            .as_str()
+            .unwrap()
+            .starts_with("Interrupted")
+    );
+    send(
+        db,
+        json!({"cmd":"profile","name":"work","options":{"roots":["a"],"hidden":true}}),
+    );
+    assert_eq!(
+        send(db, json!({"cmd":"library"}))["profiles"][0]["options"]["hidden"],
+        true
+    );
+    Ok(())
+}

@@ -1,0 +1,22 @@
+# Echo
+
+An offline duplicate file finder for macOS and Windows. This is a development build. Use generated copies for evaluation. Native recycling and Windows integration still need platform testing.
+
+## Build
+Use Flutter stable with Dart 3.12 or later and a current stable Rust toolchain. The development Mac used Flutter 3.44.6, Dart 3.12.2, Xcode 27.3 and Rust 1.100.1. In this workspace, run `source .local/env` from the repository root if Rust is not on PATH. On other systems use a normal rustup installation.
+
+```sh
+flutter pub get
+cargo test --locked --manifest-path native/Cargo.toml
+flutter analyze
+flutter test
+```
+
+On macOS install both Rust targets with `rustup target add aarch64-apple-darwin x86_64-apple-darwin`. Run `flutter run -d macos`. Run `tool/dmg.sh` for a local release disk image in build/dist. The project uses a scoped lipo compatibility script for Xcode 27.3 that checks each requested slice individually. The local image is not notarized.
+
+On Windows 10/11 x64 install Visual Studio with Desktop development with C++, Flutter and Rust MSVC. Use `flutter run -d windows` or `flutter build windows --release`, then compile tool/windows.iss with Inno Setup 6. Keep the entire Release directory together.
+
+## Use
+Choose one or more folders and expand Scan settings to adjust scope, filters, image matching and workers. Save reusable configurations under Profiles. Review groups and inspect the paths selected for recycling. Select page applies a retention rule to the displayed page. Selection requires a separate review and confirmation. History records attempts. Compare uses a separate two-folder preview and never moves the source.
+
+Image comparison uses bundled Rust decoders. Optional video and audio analysis looks for ffmpeg and ffprobe in /opt/homebrew/bin, /usr/local/bin or /usr/bin on macOS, and C:\Program Files\FFmpeg\bin or C:\ffmpeg\bin on Windows. Access may be restricted by sandbox policies. No downloads occur during scanning. Paths and hashes persist in a local SQLite file shown in Preferences. macOS can require selecting a folder again after relaunch. See FEATURE_MATRIX.md and PROGRESS.md for verification limits.

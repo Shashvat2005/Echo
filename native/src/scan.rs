@@ -1,0 +1,288 @@
+use super::*;
+use files::*;
+use rayon::prelude::*;
+use rusqlite::{Connection, params};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use walkdir::WalkDir;
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(default)]
+pub struct Options {
+    pub roots: Vec<String>,
+    hidden: bool,
+    recursive: bool,
+    min: u64,
+    max: u64,
+    extensions: Vec<String>,
+    exclude: Vec<String>,
+    scope: String,
+    images: bool,
+    media: bool,
+    threshold: u32,
+    workers: usize,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            roots: vec![],
+            hidden: false,
+            recursive: true,
+            min: 0,
+            max: 0,
+            extensions: vec![],
+            exclude: vec![],
+            scope: "all".into(),
+            images: false,
+            media: false,
+            threshold: 6,
+            workers: 3,
+        }
+    }
+}
+pub fn issue(db: &Connection, id: i64, path: &str, msg: &str) -> Result<()> {
+    progress().skipped += 1;
+    db.prepare_cached("INSERT INTO issues VALUES(?,?,?)")?
+        .execute(params![id, path, msg])?;
+    Ok(())
+}
+pub fn run(db: &mut Connection, mut o: Options) -> Result<Value> {
+    ensure!(
+        !o.roots.is_empty() && (o.max == 0 || o.max >= o.min),
+        "Check folders and size limits"
+    );
+    ensure!(
+        matches!(o.scope.as_str(), "all" | "within" | "across"),
+        "Unknown scope"
+    );
+    for s in &mut o.extensions {
+        *s = s.trim_start_matches('.').to_lowercase()
+    }
+    db.execute(
+        "INSERT INTO scans(options,state) VALUES(?,'Running')",
+        [serde_json::to_string(&o)?],
+    )?;
+    let id = db.last_insert_rowid();
+    let result = execute(db, id, &o);
+    if !db.is_autocommit() {
+        db.execute_batch("ROLLBACK")?;
+    }
+    let state = match &result {
+        Ok(_) => "Complete",
+        Err(_) if CANCEL.load(Relaxed) => "Cancelled",
+        Err(_) => "Failed",
+    };
+    db.execute(
+        "UPDATE scans SET state=?,stats=? WHERE id=?",
+        params![state, status().to_string(), id],
+    )?;
+    if state == "Failed" {
+        result?;
+    }
+    store::overview(db, id)
+}
+fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
+    stage("Reading folders", 0);
+    let mut roots: Vec<PathBuf> = vec![];
+    for root in &o.roots {
+        let p = Path::new(root);
+        let result = (|| -> Result<PathBuf> {
+            ensure!(
+                p.is_absolute() && !protected(p) && !invalid(&fs::symlink_metadata(p)?, true),
+                "Protected, offline or linked folder"
+            );
+            let p = fs::canonicalize(p)?;
+            safe_path(&p)?;
+            ensure!(p.is_dir(), "Select a folder");
+            Ok(p)
+        })();
+        match result {
+            Ok(p) => roots.push(p),
+            Err(e) => issue(db, id, root, &e.to_string())?,
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    let mut visited: Vec<PathBuf> = vec![];
+    db.execute_batch("BEGIN")?;
+    for root in roots {
+        if o.recursive && visited.iter().any(|r| root.starts_with(r)) {
+            continue;
+        }
+        visited.push(root.clone());
+        let mut walker = WalkDir::new(&root)
+            .follow_root_links(false)
+            .follow_links(false)
+            .max_open(24)
+            .max_depth(if o.recursive { usize::MAX } else { 1 })
+            .into_iter();
+        while let Some(x) = walker.next() {
+            check()?;
+            let d = match x {
+                Ok(d) => d,
+                Err(e) => {
+                    issue(
+                        db,
+                        id,
+                        &e.path().unwrap_or(&root).to_string_lossy(),
+                        &e.to_string(),
+                    )?;
+                    continue;
+                }
+            };
+            let p = d.path();
+            let Some(path) = p.to_str() else {
+                if d.file_type().is_dir() {
+                    walker.skip_current_dir()
+                }
+                issue(db, id, &p.to_string_lossy(), "Non-UTF-8 path")?;
+                continue;
+            };
+            let name = d.file_name().to_string_lossy();
+            let skip = protected(p)
+                || (!o.hidden && d.depth() > 0 && name.starts_with('.'))
+                || o.exclude.iter().any(|s| !s.is_empty() && path.contains(s))
+                || name.ends_with(".icloud");
+            let meta = fs::symlink_metadata(p);
+            if skip || meta.as_ref().map_or(true, |m| invalid(m, o.hidden)) {
+                if d.file_type().is_dir() {
+                    walker.skip_current_dir()
+                }
+                if !skip || protected(p) {
+                    issue(db, id, path, "Protected, linked, offline or inaccessible")?
+                }
+                continue;
+            }
+            if !d.file_type().is_file() {
+                continue;
+            }
+            let size = meta?.len();
+            if size < o.min
+                || (o.max > 0 && size > o.max)
+                || (!o.extensions.is_empty()
+                    && !o.extensions.contains(
+                        &p.extension()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_lowercase(),
+                    ))
+            {
+                continue;
+            }
+            let e = match inspect(path) {
+                Ok(e) => e,
+                Err(e) => {
+                    issue(db, id, path, &e.to_string())?;
+                    continue;
+                }
+            };
+            let count=db.prepare_cached("INSERT OR IGNORE INTO files(scan,root,path,dir,identity,stamp,size,modified,allocated,links,category)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?)")?.execute(params![id,root.to_str(),path,p.parent().unwrap().to_str(),e.identity,e.stamp,e.size as i64,e.modified,e.allocated as i64,e.links as i64,category(path)])?;
+            if count == 1 {
+                let mut stats = progress();
+                stats.files += 1;
+                stats.bytes += e.size;
+                if stats.files.is_multiple_of(128) {
+                    stats.path = path.to_owned();
+                }
+                if stats.files.is_multiple_of(2048) {
+                    drop(stats);
+                    db.execute_batch("COMMIT; BEGIN")?;
+                }
+            }
+        }
+    }
+    db.execute_batch("COMMIT")?;
+    ensure!(
+        !visited.is_empty(),
+        "None of the selected folders were accessible"
+    );
+    check()?;
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(o.workers.clamp(1, 8))
+        .build()?;
+    db.execute("UPDATE files AS f SET (partial,hash,fp,width,height)=(SELECT partial,hash,fp,width,height FROM cache WHERE path=f.path AND stamp=f.stamp) WHERE scan=?",[id])?;
+    progress().hits = db.query_row(
+        "SELECT count(*) FROM files WHERE scan=? AND hash IS NOT NULL",
+        [id],
+        |r| r.get::<_, i64>(0).map(|v| v as u64),
+    )?;
+    db.execute_batch("CREATE TEMP TABLE work(id INTEGER PRIMARY KEY);")?;
+    db.execute("INSERT INTO work SELECT id FROM files WHERE scan=?1 AND size>131072 AND partial IS NULL AND size IN (SELECT size FROM files WHERE scan=?1 GROUP BY size HAVING count(*)>1)",[id])?;
+    hash_stage(db, id, true, &pool)?;
+    db.execute("INSERT INTO work SELECT id FROM files WHERE scan=?1 AND hash IS NULL AND (size,ifnull(partial,'')) IN (SELECT size,ifnull(partial,'') FROM files WHERE scan=?1 AND (size<=131072 OR partial IS NOT NULL) GROUP BY size,partial HAVING count(*)>1)",[id])?;
+    hash_stage(db, id, false, &pool)?;
+    check()?;
+    stage("Grouping matches", 0);
+    let scope = if o.scope == "within" { "root" } else { "''" };
+    let having = if o.scope == "across" {
+        "count(distinct root)>1"
+    } else {
+        "count(*)>1"
+    };
+    db.execute(&format!("INSERT INTO groups(scan,hash,scope,name,size,copies,waste) SELECT scan,hash,{scope},min(path),size,count(*),size*(count(*)-1) FROM files WHERE scan=? AND hash IS NOT NULL GROUP BY hash,{scope} HAVING {having}"),[id])?;
+    db.execute(&format!("UPDATE files SET gid=(SELECT id FROM groups g WHERE g.scan=files.scan AND g.hash=files.hash AND g.scope={scope}) WHERE scan=? AND hash IS NOT NULL"),[id])?;
+    if o.media {
+        media::index(db, id, o.threshold.min(16))?;
+    }
+    if o.images {
+        similarity::index(db, id, o.threshold.min(16))?;
+    }
+    check()?;
+    db.execute("INSERT OR REPLACE INTO cache SELECT path,stamp,partial,hash,fp,width,height FROM files WHERE scan=? AND (partial IS NOT NULL OR hash IS NOT NULL OR fp IS NOT NULL)",[id])?;
+    check()
+}
+fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadPool) -> Result<()> {
+    let count = db.query_row("SELECT count(*) FROM work", [], |r| {
+        r.get::<_, i64>(0).map(|v| v as u64)
+    })?;
+    stage(
+        if partial {
+            "Checking file samples"
+        } else {
+            "Hashing files"
+        },
+        count,
+    );
+    let mut last = 0i64;
+    loop {
+        check()?;
+        let batch=db.prepare_cached("SELECT f.id,path,stamp FROM work w JOIN files f ON f.id=w.id WHERE w.id>? ORDER BY w.id LIMIT 256")?.query_map([last],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        if batch.is_empty() {
+            break;
+        }
+        last = batch.last().unwrap().0;
+        let hashes = pool.install(|| {
+            batch
+                .par_iter()
+                .map(|(_, path, stamp)| {
+                    check()?;
+                    progress().path = path.clone();
+                    let result = digest(path, stamp, partial);
+                    progress().done += 1;
+                    result
+                })
+                .collect::<Vec<_>>()
+        });
+        check()?;
+        let tx = db.transaction()?;
+        for ((key, path, _), hash) in batch.into_iter().zip(hashes) {
+            match hash {
+                Ok(h) => {
+                    tx.prepare_cached(if partial {
+                        "UPDATE files SET partial=? WHERE id=?"
+                    } else {
+                        "UPDATE files SET hash=? WHERE id=?"
+                    })?
+                    .execute(params![h, key])?;
+                }
+                Err(e) => issue(&tx, id, &path, &e.to_string())?,
+            }
+        }
+        tx.commit()?;
+    }
+    db.execute("DELETE FROM work", [])?;
+    Ok(())
+}

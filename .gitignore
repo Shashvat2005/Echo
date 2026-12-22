@@ -1,0 +1,10 @@
+.local/
+target/
+.DS_Store
+.dart_tool/
+.flutter-plugins*
+.packages
+build/
+.idea/
+*.iml
+coverage/
