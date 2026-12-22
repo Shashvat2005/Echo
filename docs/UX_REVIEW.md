@@ -29,3 +29,7 @@ These are qualitative engineering judgments on a 0–4 scale from unusable to ve
 | Adaptive layout | 2 | 3 | Continuous resizing on multiple physical monitors and mixed Windows DPI |
 
 The [capture set](screens/README.md) covers 18 baseline and 19 revised states in four configurations. The final macOS app launched at 1120×740 logical pixels in dark appearance. Its zoomed Preferences window showed version 0.3.0. Returning to New scan restored the original window size. The picker showed the synthetic folder but Open remained disabled under automation. No user folder was selected. The empty launch view leaves room for recent folders and selected locations. The current automated captures omit OS sheets, hover sweeps and some transient errors. Screen-reader and disconnect testing remain open.
+
+## Project Vault in 0.4.0
+
+The default Savings order puts projects with the most high-confidence exclusions first. Compact layouts wrap the header and preserve the selection controls. The second review addressed overflow, guide scrolling and the distinction between restored source and pending dependency work. The [Vault gallery](screens/vault/README.md) uses generated projects and the real native bridge with injected folder choices. The [additional captures](screens/README.md) show direct and recursive folder review and paired photo tones. These captures do not validate native permission sheets or screen readers.

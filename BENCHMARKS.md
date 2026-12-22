@@ -104,3 +104,21 @@ In a separate local release-core run of the same generator, verification and res
 The profile scroll probe used 3,000 in-memory project rows and a five-second, 24,000 logical pixel scroll. Across 638 measured frames, build median and p95 were 0.526 and 0.880 ms. Raster median and p95 were 0.360 and 0.536 ms. Reproduce with `flutter run --profile -d macos -t tool/frame_probe.dart --dart-define=ECHO_VAULT_PROBE=true`. This isolates inventory scrolling from concurrent storage work.
 
 An ordinary 10,000-file duplicate run measured 428 ms initial, 185 ms incremental, 10,000 cache hits, zero warm file bytes and 306 µs to cancel. The historical 10,000-file row was 481 and 178 ms. A single pair of runs cannot establish a sustained speed change.
+
+## Echo 0.4.0 build 7 · 4837eca
+
+Same machine, generators and measurement boundaries as above. The ARM64 library came from the verified release app. Each timing is one observation. The ZIP64 run exercises the file-size boundary using sparse zeros, so its compression rate is unrepresentative.
+
+| Measurement | Mixed project, 3,003 files | ZIP64, 2 files |
+|---|---:|---:|
+| Discover and measure | 53.4 ms | 3.3 ms |
+| Checksum and plan | 207.2 ms | 2.9724 s |
+| Write, verify and recheck | 612.2 ms | 9.2702 s |
+| Effective retained throughput | 58.53 MiB/s | 441.85 MiB/s |
+| Verify independently | 65.4 ms | 2.4982 s |
+| Verify and restore | 565.4 ms | 8.0356 s |
+| Peak process RSS | 65,683,456 bytes | 20,004,864 bytes |
+
+The mixed project occupied 50,564,134 logical bytes. Echo excluded 12,993,390 bytes of generated Python caches and kept all 1,000 package directories. The verified ZIP occupied 16,367,119 bytes. Exclusions and compression reduced the stored representation by **34,197,015 bytes (67.63%)**. All originals remained in place. Physical space reclaimed was zero. The ZIP64 fixture restored 4,294,967,324 bytes from a 4,175,975-byte archive.
+
+[Exhaustive folder review](tool/folder_exhaustive.py) returned 1,872 pairs across six depth and scope combinations. All matched an independent multiset comparison. With 1,000 folders sharing one payload, the first page including index construction took 4.511 ms. The next and previous pages took 0.809 and 0.820 ms. That larger test did not enumerate all pairs. The [48 PNG scan](tool/image_bench.py) took 58 ms initially and 3 ms on repeat. The first preview took 8.3 and 7.0 ms respectively. The earlier profile-mode scroll and ordinary scan measurements above remain separate.

@@ -11,3 +11,5 @@ For the 0.3.0 release check, the native app was also inspected in dark appearanc
 ## Project Vault in 0.4.0
 
 [Open the Vault screenshots](vault/README.md). Regenerate with `flutter test --no-pub --dart-define=ECHO_VAULT_SNAPSHOTS=true test/vault_workflow_test.dart` on macOS. The harness renders four window sizes, invokes Rust on generated projects and writes to .local/vault-shots. The original before/after gallery documents earlier releases.
+
+The build 6 review includes [folder search modes](folder-modes.png) and [tonal extremes in paired photos](photo-tones.png). These use deterministic UI fixtures.

@@ -101,3 +101,9 @@ Lead with the question “Which projects can safely save the most space?” The 
 Keep the project hierarchy and checkboxes separate from inspection. Arrow keys move the focused row, Space selects and Enter opens details. Compact windows wrap the header and omit the Modified column. Keep overview totals disjoint. Show the exact selected paths, the proposed omissions and unencrypted-archive warning before the primary action. Changing an inclusion or optional npm choice requires another preview. Default to archiving with the source intact.
 
 Use a persistent scrollbar in the guide and name the root component. Treat extracted source, commands still to review and an independently verified ZIP as distinct states. File operations offers Restore copy only where evidence exists. Its confirmation names both paths and explains the loss of original metadata. See [rendered Vault views](docs/screens/vault/README.md).
+
+## Extended review controls
+
+Keep Quick suggestions, All folder pairs and Include subfolders available even with no matches. Align the selector with the results and explain the current scope in one line where space permits. The live comparison action stays separate. In linked photo previews, show near-black and near-white sample percentages beside the image. Explain that lighting, borders and editing can affect both. Avoid a recommendation to remove a photo based on these cues.
+
+Show the internal file link option only when a selected project reports links and the operation retains the original. Describe the loss of link semantics before selection. Label each materialized file in the exact preview.
