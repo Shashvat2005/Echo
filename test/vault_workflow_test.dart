@@ -76,6 +76,11 @@ void main() {
           'Canvas/package.json',
           '{"dependencies":{"react":"1","next":"1"}}',
         );
+        final withLink =
+            Platform.isMacOS && (name == 'dark' || name == 'small');
+        if (withLink) {
+          Link('$folder/Atlas/alias.txt').createSync('assets/example.txt');
+        }
         write('Canvas/package-lock.json', '{}');
         write('Canvas/index.ts', 'export const value = 5;\n' * 4200);
         write('Field Notes/pyproject.toml', '[project]');
@@ -183,6 +188,9 @@ void main() {
         await t.pumpAndSettle();
         await tap('Review options');
         await tap('Choose folder');
+        if (withLink) {
+          await tap('Copy internal file links as regular files');
+        }
         await snap('options');
         await tap('Prepare preview');
         await snap('preview');
@@ -207,6 +215,14 @@ void main() {
           File('$folder/Atlas/.dart_tool/package_config.json').existsSync(),
           isTrue,
         );
+        if (withLink) {
+          expect(Link('$folder/Atlas/alias.txt').existsSync(), isTrue);
+          expect(Link('$root/Restored/Atlas/alias.txt').existsSync(), isFalse);
+          expect(
+            File('$root/Restored/Atlas/alias.txt').readAsStringSync(),
+            File('$folder/Atlas/assets/example.txt').readAsStringSync(),
+          );
+        }
         await tap('Done');
         await tap('Archive library');
         await snap('library');

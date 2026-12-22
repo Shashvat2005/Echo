@@ -34,7 +34,8 @@ pub fn open(path: &str) -> Result<Connection> {
     }
     // Additive table so earlier installations can still open their index.
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS recycle_evidence(
+        "CREATE TABLE IF NOT EXISTS image_tones(path TEXT PRIMARY KEY,stamp TEXT,tones BLOB) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS recycle_evidence(
         operation INTEGER PRIMARY KEY, path TEXT NOT NULL, keeper TEXT NOT NULL,
         digest TEXT NOT NULL, stamp TEXT NOT NULL, parent TEXT NOT NULL
     )",
@@ -62,7 +63,7 @@ pub fn library(db: &Connection, cmd: &str, q: &Value) -> Result<Value> {
         }
         "clear" => {
             db.execute_batch(
-                "DELETE FROM cache; DELETE FROM media_cache; PRAGMA wal_checkpoint(TRUNCATE);",
+                "DELETE FROM cache; DELETE FROM media_cache; DELETE FROM image_tones; PRAGMA wal_checkpoint(TRUNCATE);",
             )?;
         }
         "preference" => {

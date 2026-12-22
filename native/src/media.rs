@@ -166,22 +166,24 @@ fn sample(path: &str, stamp: &str, video: bool) -> Result<(i64, [u64; 4])> {
 type Key = (bool, i64, usize, u8);
 struct Candidate {
     file: i64,
+    root: String,
+    hash: Option<String>,
     duration: i64,
     fp: [u64; 4],
 }
-pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
+pub fn index(db: &mut Connection, id: i64, threshold: u32, scope: &str) -> Result<()> {
     let count = db.query_row(
         "SELECT count(*) FROM files WHERE scan=? AND category IN ('Videos','Music')",
         [id],
         |r| r.get::<_, i64>(0),
     )?;
     stage("Sampling video and audio", count as u64);
-    let mut previous: HashMap<Key, usize> = HashMap::new();
+    let mut previous: HashMap<Key, [usize; 4]> = HashMap::new();
     let mut all: Vec<Candidate> = vec![];
     let mut cursor = 0i64;
     loop {
         check()?;
-        let Some((key,path,stamp,video))=db.prepare_cached("SELECT id,path,stamp,category='Videos' FROM files WHERE scan=? AND id>? AND category IN ('Videos','Music') ORDER BY id LIMIT 1")?.query_row(params![id,cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?))).optional()? else{break};
+        let Some((key,path,stamp,video,root,hash))=db.prepare_cached("SELECT id,path,stamp,category='Videos',root,hash FROM files WHERE scan=? AND id>? AND category IN ('Videos','Music') ORDER BY id LIMIT 1")?.query_row(params![id,cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,String>(4)?,r.get::<_,Option<String>>(5)?))).optional()? else{break};
         cursor = key;
         progress().path = path.clone();
         progress().done += 1;
@@ -209,15 +211,34 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
                 }
             }
         };
+        // Flat frames and all-zero silent samples have no useful signal.
+        if fp.iter().all(|v| *v == 0 || *v == u64::MAX) {
+            continue;
+        }
         let mut best = None;
+        let mut visited = std::collections::HashSet::new();
         let mut distance = threshold * 4 + 1;
         let bucket = duration / 1500;
         for (index, word) in fp.iter().enumerate() {
             for (i, byte) in word.to_le_bytes().into_iter().enumerate() {
                 for b in bucket - 1..=bucket + 1 {
-                    if let Some(&j) = previous.get(&(video, b, index * 8 + i, byte)) {
+                    for &j in previous
+                        .get(&(video, b, index * 8 + i, byte))
+                        .into_iter()
+                        .flatten()
+                    {
+                        if j == usize::MAX || !visited.insert(j) {
+                            continue;
+                        }
                         let other = &all[j];
-                        if (other.duration - duration).abs() > 1500 {
+                        if !scan::related(
+                            scope,
+                            &root,
+                            hash.as_deref(),
+                            &other.root,
+                            other.hash.as_deref(),
+                        ) || other.duration.abs_diff(duration) > 1500
+                        {
                             continue;
                         }
                         let d = other
@@ -235,15 +256,24 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
             }
         }
         if let Some(other) = best {
-            db.execute("INSERT INTO media_pairs SELECT ?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM files a JOIN files b ON a.hash=b.hash WHERE a.id=? AND b.id=?)",params![id,other.file,key,distance,other.duration,duration,other.file,key])?;
+            db.execute(
+                "INSERT INTO media_pairs VALUES(?,?,?,?,?,?)",
+                params![id, other.file, key, distance, other.duration, duration],
+            )?;
         }
         for (index, word) in fp.iter().enumerate() {
             for (i, byte) in word.to_le_bytes().into_iter().enumerate() {
-                previous.insert((video, bucket, index * 8 + i, byte), all.len());
+                let slot = previous
+                    .entry((video, bucket, index * 8 + i, byte))
+                    .or_insert([usize::MAX; 4]);
+                slot.rotate_right(1);
+                slot[0] = all.len();
             }
         }
         all.push(Candidate {
             file: key,
+            root,
+            hash,
             duration,
             fp,
         });

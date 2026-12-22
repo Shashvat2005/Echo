@@ -125,6 +125,26 @@ def check():
         assert len(request(db, 'vaultLibrary')['archives']) == 2
         print('Terminated during compression. Restart flagged interruption and kept partial output unpublished.')
 
+        new_archive = run(plan([second]))['results'][0]['path']
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            job = pool.submit(request, db, 'vaultRestore', path=new_archive, destination=str(dest))
+            deadline = time.monotonic() + 30
+            while not job.done() and time.monotonic() < deadline:
+                state = request(db, 'status')
+                if state['phase'] == 'Restoring and verifying files' and state['path'] == 'large.dat':
+                    request(db, 'cancel')
+                    break
+                time.sleep(0.001)
+            try:
+                job.result()
+            except RuntimeError as error:
+                assert 'Cancelled' in str(error), error
+            else:
+                raise AssertionError('No cancellation during extraction')
+        assert not list(dest.iterdir())
+        assert request(db, 'vaultVerify', path=new_archive)['verified']
+        print('Cancelled extraction left no published or staged tree. ZIP verified again.')
+
 
 if __name__ == '__main__':
     if len(sys.argv) == 4 and sys.argv[2] == '--crash-writer':

@@ -914,26 +914,30 @@ class _ReviewState extends State<Review> {
           ),
         ),
         if (mode == 'Folders')
-          Padding(
+          Container(
+            alignment: Alignment.centerLeft,
             padding: const EdgeInsets.fromLTRB(18, 0, 16, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                DropdownButton<String>(
-                  value: folderMode,
-                  onChanged: (value) {
-                    if (value == null || value == folderMode) return;
-                    setState(() => folderMode = value);
-                    fetch();
-                  },
-                  items: [
-                    for (final option in [
-                      'Quick suggestions',
-                      'All folder pairs',
-                      'Include subfolders',
-                    ])
-                      DropdownMenuItem(value: option, child: Text(option)),
-                  ],
+                Semantics(
+                  label: 'Folder comparison mode',
+                  child: DropdownButton<String>(
+                    value: folderMode,
+                    onChanged: (value) {
+                      if (value == null || value == folderMode) return;
+                      setState(() => folderMode = value);
+                      fetch();
+                    },
+                    items: [
+                      for (final option in [
+                        'Quick suggestions',
+                        'All folder pairs',
+                        'Include subfolders',
+                      ])
+                        DropdownMenuItem(value: option, child: Text(option)),
+                    ],
+                  ),
                 ),
                 Text(switch (folderMode) {
                   'All folder pairs' =>
@@ -1277,6 +1281,17 @@ class _FilePreviewState extends State<FilePreview> {
             Text(
               "${(value!['seconds'] as num).toStringAsFixed(1)} s  ·  ${value['width'] == null ? "${value['sampleRate']} Hz" : "${value['width']} × ${value['height']}"}",
               style: Theme.of(context).textTheme.labelLarge,
+            ),
+          if (widget.controller != null &&
+              value?['nearBlack'] is num &&
+              value?['nearWhite'] is num)
+            Tooltip(
+              message:
+                  'Share of preview pixels close to black or white. Lighting, borders and intentional edits can affect both.',
+              child: Text(
+                "Near black ${(value!['nearBlack'] as num).toStringAsFixed(1)}%  ·  Near white ${(value['nearWhite'] as num).toStringAsFixed(1)}%",
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
             ),
           if (exif.isNotEmpty)
             Padding(

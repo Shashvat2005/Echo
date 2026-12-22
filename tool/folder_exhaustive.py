@@ -115,6 +115,29 @@ def check_exhaustive_folders(db):
         print('Exhaustive folder matching passed all generated scopes.')
 
 
+def many_folders(home, db):
+    from time import perf_counter
+    base = home / 'many'
+    for index in range(1000):
+        put(base / str(index), f'common-{index}', b'shared')
+    scan = request(db, 'scan', options=dict(roots=[str(base)]))
+    times = []
+    for offset in (0, 30, 0):
+        start = perf_counter()
+        rows = request(db, 'folderMatches', id=scan['id'], exhaustive=True,
+                       recursive=True, offset=offset)['rows']
+        times.append(round((perf_counter()-start)*1000, 3))
+        assert len(rows) == 30 and all(row['percent'] == 100 for row in rows)
+        if len(times) == 1:
+            first = rows
+        elif offset:
+            assert all(row not in first for row in rows)
+        else:
+            assert first == rows
+    print('1,000 folders with a shared payload, first, second and back in ms', times)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory(prefix='echo-pair-index-') as tmp:
         check_exhaustive_folders(Path(tmp)/'index.sqlite')
+        many_folders(Path(tmp), Path(tmp)/'index.sqlite')

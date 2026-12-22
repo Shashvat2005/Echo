@@ -37,6 +37,8 @@ class Library extends Fixture {
     if (cmd == 'preview' && command['id'] >= 11) {
       return {
         'image': image,
+        'nearBlack': command['id'] == 11 ? 0.6 : 0.9,
+        'nearWhite': command['id'] == 11 ? 1.3 : 2.5,
         'exif': ['35 mm   ·   f/8   ·   ISO 100'],
       };
     }

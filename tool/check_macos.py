@@ -9,7 +9,11 @@ app, version = sys.argv[1:]
 info = plistlib.loads((Path(app) / 'Contents/Info.plist').read_bytes())
 if info['CFBundleShortVersionString'] != version:
     raise SystemExit('Version mismatch between pubspec and app')
-print(f"Echo {version} for macOS {info['LSMinimumSystemVersion']} or later")
+build = next(line.split('+')[1].strip() for line in Path('pubspec.yaml').read_text().splitlines()
+             if line.startswith('version: '))
+if info['CFBundleVersion'] != build:
+    raise SystemExit('Build mismatch between pubspec and app')
+print(f"Echo {version} ({build}) for macOS {info['LSMinimumSystemVersion']} or later")
 required = plistlib.loads(Path('macos/Runner/Release.entitlements').read_bytes())
 for arch in ['arm64', 'x86_64']:
     xml = subprocess.check_output(['codesign', '-d', '--arch', arch,

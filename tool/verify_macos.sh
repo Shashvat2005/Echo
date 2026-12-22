@@ -4,7 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(awk -F'[ +]' '/^version: /{print $2; exit}' pubspec.yaml)
 test -n "$version"
-image="build/dist/Echo-$version.dmg"
+release=$(awk '/^version: /{print $2; exit}' pubspec.yaml)
+image="build/dist/Echo-$release.dmg"
 hdiutil verify "$image"
 mount=$(mktemp -d /private/tmp/Echo-verify.XXXXXXXX)
 trap 'rmdir "$mount" 2>/dev/null || true' EXIT

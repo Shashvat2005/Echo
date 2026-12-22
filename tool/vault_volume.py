@@ -1,7 +1,8 @@
 """macOS-only cross-volume checks. Creates a new sparse image, never uses physical media.
 
 The default path has no recycling. --test-native-bin authorizes one generated
-duplicate on the new disk image. The image and test evidence are kept in the
+duplicate on the new disk image. --test-artifact-bin separately authorizes
+one generated Python cache file on the image. Test evidence is kept in the
 temporary directory, including any on-image Trash. Never empty a bin.
 """
 import os
@@ -52,6 +53,8 @@ def check():
         else:
             raise AssertionError('Capacity check failed')
         print('Passed cross-volume archive, return restore, two-volume detection and low space.')
+        if '--test-artifact-bin' in sys.argv:
+            test_artifact(root, mount, db)
         if '--test-native-bin' in sys.argv:
             test_bin(root, mount, db)
         pending = request(db, 'vaultPlan', projects=[str(project)], destination=str(out))
@@ -62,6 +65,32 @@ def check():
     left = request(db, 'vaultDiscover', roots=[str(external), str(project)])
     assert len(left['projects']) == 1 and left['skipped'] >= 1 and project.is_dir()
     print('Detached safely. Pending write refused, library invalidated and connected root still readable.')
+
+
+def test_artifact(root, mount, db):
+    import py_compile
+    project = mount/'GeneratedPython'
+    project.mkdir()
+    (project/'pyproject.toml').write_text('[project]\nname="generated"\n')
+    source = project/(root.name.replace('-', '_') + '.py')
+    source.write_bytes(b'value = 42\n')
+    artifact = Path(py_compile.compile(str(source), doraise=True))
+    custom = artifact.parent/'preserve.py'
+    custom.write_bytes(b'untracked = True\n')
+    assert artifact.is_file() and artifact.stat().st_dev != root.stat().st_dev
+    assert artifact.parent.parent == project
+    plan = request(db, 'vaultPlan', projects=[str(project)], mode='clean')
+    assert plan['excludedFiles'] == 1 and not plan['projects'][0]['canRecycle']
+    omitted = request(db, 'vaultPage', token=plan['token'], filter='Excluded')
+    assert omitted['count'] == 1 and omitted['rows'][0]['project'] == str(project)
+    assert project/omitted['rows'][0]['path'] == artifact
+    result = request(db, 'vaultRun', token=plan['token'], confirmed=True)['results'][0]
+    assert result.get('cleaned') == 1 and not artifact.exists(), result
+    journal = request(db, 'history')['rows'][0]
+    assert journal['state'] == 'Complete' and journal['kind'] == 'Clean artifact'
+    assert journal['path'] == str(artifact)
+    assert source.read_bytes() == b'value = 42\n' and custom.read_bytes() == b'untracked = True\n'
+    print('Verified Foundation handoff of one generated pyc. Source and untracked neighbor unchanged.')
 
 
 def test_bin(root, mount, db):

@@ -3,7 +3,8 @@ set -eu
 cd "$(dirname "$0")/.."
 version=$(awk -F'[ +]' '/^version: /{print $2; exit}' pubspec.yaml)
 test -n "$version"
-out="build/dist/Echo-$version.dmg"
+release=$(awk '/^version: /{print $2; exit}' pubspec.yaml)
+out="build/dist/Echo-$release.dmg"
 if [ -e "$out" ]; then echo "Image already exists: $out" >&2; exit 1; fi
 flutter build macos --release -t lib/main.dart
 app=build/macos/Build/Products/Release/Echo.app

@@ -241,10 +241,10 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
         stats.redundant = Some(counts.1 as u64);
     }
     if o.media {
-        media::index(db, id, o.threshold.min(16))?;
+        media::index(db, id, o.threshold.min(16), &o.scope)?;
     }
     if o.images {
-        similarity::index(db, id, o.threshold.min(16))?;
+        similarity::index(db, id, o.threshold.min(16), &o.scope)?;
     }
     check()?;
     stage("Saving index", 0);
@@ -304,4 +304,21 @@ fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadP
     }
     db.execute("DELETE FROM work", [])?;
     Ok(())
+}
+
+// Apply the same selected-root boundaries to advisory media results. Reject
+// exact duplicates before ranking so they cannot displace a useful neighbor.
+pub(super) fn related(
+    scope: &str,
+    root: &str,
+    hash: Option<&str>,
+    other: &str,
+    other_hash: Option<&str>,
+) -> bool {
+    (hash.is_none() || hash != other_hash)
+        && match scope {
+            "within" => root == other,
+            "across" => root != other,
+            _ => true,
+        }
 }

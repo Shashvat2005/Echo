@@ -251,6 +251,19 @@ fn media_samples() -> Result<()> {
             assert!(frame["sampleRate"].is_string());
         }
     }
+    let second = t.path().join("other");
+    fs::create_dir(&second)?;
+    for file in ["clip1.wav", "clip3.mp4"] {
+        fs::rename(root.join(file), second.join(file))?;
+    }
+    for (scope, expected) in [("across", 2), ("within", 0)] {
+        let out = send(
+            db,
+            json!({"cmd":"scan","options":{"roots":[root,second],"media":true,"scope":scope}}),
+        );
+        let matches = send(db, json!({"cmd":"media","id":out["id"]}));
+        assert_eq!(matches["rows"].as_array().unwrap().len(), expected);
+    }
     Ok(())
 }
 #[test]
@@ -383,6 +396,13 @@ fn discovery_counts_repeated_files_and_pair_comparison() -> Result<()> {
     let results = send(db, q.clone());
     let rows = results["rows"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
+    let full = send(db, json!({"cmd":"folderMatches","id":1,"exhaustive":true}));
+    assert_eq!(full["rows"].as_array().unwrap().len(), 3);
+    let all = send(
+        db,
+        json!({"cmd":"folderMatches","id":1,"exhaustive":true,"recursive":true}),
+    );
+    assert_eq!(all["rows"].as_array().unwrap().len(), 3);
     assert_eq!(rows[0]["kind"], "Matching files");
     assert_eq!(rows[0]["shared"], 2);
     assert_eq!(rows[1]["kind"], "Subset");
@@ -1115,5 +1135,55 @@ fn vault_explicit_internal_link_copies_never_create_or_follow_links() -> Result<
         json!({"cmd":"vaultRun","token":stale["token"],"confirmed":true}),
     );
     assert!(result["results"][0]["error"].is_string());
+    Ok(())
+}
+
+#[test]
+fn photo_tone_corroboration_scope_and_cache() -> Result<()> {
+    let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let db = t.path().join("index.sqlite");
+    let db = db.to_str().unwrap();
+    let a = t.path().join("a");
+    let b = t.path().join("b");
+    fs::create_dir_all(&a)?;
+    fs::create_dir_all(&b)?;
+    for (path, w, color) in [
+        (a.join("one.png"), 32, [255, 0, 0]),
+        (b.join("different.png"), 50, [0, 0, 255]),
+        (b.join("two.png"), 64, [253, 0, 0]),
+    ] {
+        image::RgbImage::from_pixel(w, w, image::Rgb(color)).save(path)?;
+    }
+    let compare = |scope: &str| {
+        let s = send(
+            db,
+            json!({"cmd":"scan","options":{"roots":[a,b],"images":true,"scope":scope}}),
+        );
+        send(db, json!({"cmd":"similar","id":s["id"]}))["rows"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let rows = compare("across");
+    assert_eq!(rows.len(), 1);
+    for key in ["a", "b"] {
+        assert!(!string(&rows[0][key], "path")?.contains("different.png"));
+    }
+    let preview = send(db, json!({"cmd":"preview","id":rows[0]["a"]["id"]}));
+    assert_eq!(preview["nearBlack"], 0.);
+    assert_eq!(preview["nearWhite"], 0.);
+    assert!(compare("within").is_empty());
+    assert_eq!(compare("all").len(), 1);
+    send(db, json!({"cmd":"clear"}));
+    let c = store::open(db)?;
+    assert_eq!(
+        c.query_row("SELECT COUNT(*) FROM image_tones", [], |r| r
+            .get::<_, i64>(0))?,
+        0
+    );
+    for raw in ["a.CR3", "b.NEF", "c.RAF", "d.ARW"] {
+        assert_eq!(files::category(raw), "Images");
+    }
     Ok(())
 }

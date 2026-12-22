@@ -58,9 +58,14 @@ fn decode(path: &str, stamp: &str) -> Result<(DynamicImage, u32, u32)> {
     let (w, h) = (img.width(), img.height());
     Ok((img, w, h))
 }
-fn fingerprint(path: &str, stamp: &str) -> Result<(i64, u32, u32)> {
+fn fingerprint(path: &str, stamp: &str) -> Result<(i64, u32, u32, Vec<u8>)> {
     let (img, w, h) = decode(path, stamp)?;
-    let pixels = img.resize_exact(9, 8, FilterType::Triangle).to_luma8();
+    let sample = img.resize_exact(9, 8, FilterType::Triangle);
+    let tones = sample
+        .resize_exact(4, 4, FilterType::Triangle)
+        .into_rgb8()
+        .into_raw();
+    let pixels = sample.to_luma8();
     let mut bits = 0u64;
     for y in 0..8 {
         for x in 0..8 {
@@ -68,14 +73,20 @@ fn fingerprint(path: &str, stamp: &str) -> Result<(i64, u32, u32)> {
         }
     }
     ensure!(files::inspect(path)?.stamp == stamp, "Image changed");
-    Ok((bits as i64, w, h))
+    Ok((bits as i64, w, h, tones))
+}
+struct Sample {
+    id: i64,
+    root: String,
+    hash: Option<String>,
+    tones: Vec<u8>,
 }
 struct Node {
     fp: i64,
-    id: i64,
+    examples: Vec<Sample>,
     edges: BTreeMap<u32, usize>,
 }
-pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
+pub fn index(db: &mut Connection, id: i64, threshold: u32, scope: &str) -> Result<()> {
     let count = db.query_row(
         "SELECT count(*) FROM files WHERE scan=? AND category='Images'",
         [id],
@@ -86,32 +97,61 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
     let mut tree: Vec<Node> = Vec::new();
     let mut cursor = 0i64;
     loop {
-        let batch=db.prepare_cached("SELECT id,path,stamp,fp FROM files WHERE scan=? AND category='Images' AND id>? ORDER BY id LIMIT 64")?.query_map(params![id,cursor],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<i64>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let batch = db
+            .prepare_cached(
+                "SELECT f.id,f.path,f.stamp,f.fp,f.root,f.hash,t.tones
+            FROM files f LEFT JOIN image_tones t ON t.path=f.path AND t.stamp=f.stamp
+            WHERE f.scan=? AND f.category='Images' AND f.id>? ORDER BY f.id LIMIT 64",
+            )?
+            .query_map(params![id, cursor], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<Vec<u8>>>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         if batch.is_empty() {
             break;
         }
         let tx = db.transaction()?;
-        for (key, path, stamp, cached) in batch {
+        for (key, path, stamp, cached, root, hash, stored) in batch {
             check()?;
             cursor = key;
             progress().done += 1;
             progress().path = path.clone();
-            let fp = if let Some(fp) = cached {
-                fp
+            let (fp, tones) = if let (Some(fp), Some(t)) = (cached, stored)
+                && t.len() == 48
+            {
+                (fp, t)
             } else {
                 match fingerprint(&path, &stamp) {
-                    Ok((fp, w, h)) => {
+                    Ok((fp, w, h, tones)) => {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO image_tones VALUES(?,?,?)",
+                            params![path, stamp, tones],
+                        )?;
                         tx.execute(
                             "UPDATE files SET fp=?,width=?,height=? WHERE id=?",
                             params![fp, w, h, key],
                         )?;
-                        fp
+                        (fp, tones)
                     }
                     Err(e) => {
                         scan::issue(&tx, id, &path, &e.to_string())?;
                         continue;
                     }
                 }
+            };
+            let sample = Sample {
+                id: key,
+                root,
+                hash,
+                tones,
             };
             if !tree.is_empty() {
                 let mut todo = vec![0usize];
@@ -121,9 +161,32 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
                     let n = &tree[i];
                     let d = (fp ^ n.fp).count_ones();
                     if d <= bound {
-                        best = Some((n.id, d));
-                        bound = d;
-                        if d == 0 {
+                        for other in &n.examples {
+                            if !scan::related(
+                                scope,
+                                &sample.root,
+                                sample.hash.as_deref(),
+                                &other.root,
+                                other.hash.as_deref(),
+                            ) {
+                                continue;
+                            }
+                            // dHash alone maps every flat color to the same word.
+                            let delta: u32 = sample
+                                .tones
+                                .iter()
+                                .zip(&other.tones)
+                                .map(|(a, b)| u32::from(a.abs_diff(*b)))
+                                .sum();
+                            if delta <= 48 * 64
+                                && best
+                                    .is_none_or(|(distance, diff, _)| (d, delta) < (distance, diff))
+                            {
+                                best = Some((d, delta, other.id));
+                                bound = d;
+                            }
+                        }
+                        if bound == 0 && best.is_some() {
                             break;
                         }
                     }
@@ -133,13 +196,25 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
                             .map(|(_, j)| *j),
                     );
                 }
-                if let Some((other, d)) = best {
-                    tx.execute("INSERT INTO similar SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM files a JOIN files b ON a.hash=b.hash WHERE a.id=? AND b.id=?)",params![id,other,key,d,other,key])?;
+                if let Some((d, _, other)) = best {
+                    tx.execute(
+                        "INSERT INTO similar VALUES(?,?,?,?)",
+                        params![id, other, key, d],
+                    )?;
                 }
                 let mut i = 0;
                 loop {
                     let d = (fp ^ tree[i].fp).count_ones();
                     if d == 0 {
+                        let examples = &mut tree[i].examples;
+                        if !examples.iter().any(|e| {
+                            e.root == sample.root && e.hash.is_some() && e.hash == sample.hash
+                        }) {
+                            if examples.len() == 16 {
+                                examples.remove(0);
+                            }
+                            examples.push(sample);
+                        }
                         break;
                     }
                     if let Some(&next) = tree[i].edges.get(&d) {
@@ -149,7 +224,7 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
                         tree[i].edges.insert(d, j);
                         tree.push(Node {
                             fp,
-                            id: key,
+                            examples: vec![sample],
                             edges: BTreeMap::new(),
                         });
                         break;
@@ -158,7 +233,7 @@ pub fn index(db: &mut Connection, id: i64, threshold: u32) -> Result<()> {
             } else {
                 tree.push(Node {
                     fp,
-                    id: key,
+                    examples: vec![sample],
                     edges: BTreeMap::new(),
                 })
             }
@@ -256,6 +331,11 @@ pub fn preview(db: &Connection, id: i64) -> Result<Value> {
         let mut cursor = Cursor::new(Vec::new());
         let thumbnail = img.thumbnail(1024, 1024);
         let edges = edge_contrast(&thumbnail);
+        let sample = thumbnail
+            .resize_exact(160, 160, FilterType::Triangle)
+            .into_luma8();
+        let dark = sample.as_raw().iter().filter(|&&y| y <= 4).count() as f64 / 256.;
+        let light = sample.as_raw().iter().filter(|&&y| y >= 251).count() as f64 / 256.;
         thumbnail.write_to(&mut cursor, image::ImageFormat::Png)?;
         let details = metadata(file);
         ensure!(
@@ -263,7 +343,7 @@ pub fn preview(db: &Connection, id: i64) -> Result<Value> {
             "Image changed during preview"
         );
         return Ok(
-            json!({"image":STANDARD.encode(cursor.into_inner()),"width":w,"height":h,"exif":details,"edges":edges}),
+            json!({"image":STANDARD.encode(cursor.into_inner()),"width":w,"height":h,"exif":details,"edges":edges,"nearBlack":dark,"nearWhite":light}),
         );
     }
     let mut bytes = vec![];
