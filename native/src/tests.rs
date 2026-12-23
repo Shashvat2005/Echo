@@ -840,6 +840,7 @@ fn folder_plan_counts_occurrences_and_refuses_a_replaced_destination() -> Result
 
 #[test]
 fn vault_round_trip_keep_rules_and_library() -> Result<()> {
+    use zip::read::HasZipMetadata;
     let _guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
     let t = tempdir()?;
     let db = t.path().join("index.sqlite");
@@ -883,6 +884,18 @@ fn vault_round_trip_keep_rules_and_library() -> Result<()> {
         true
     );
     let mut zip = zip::ZipArchive::new(fs::File::open(archive)?)?;
+    for idx in 0..zip.len() {
+        let entry = zip.by_index(idx)?;
+        assert_eq!(entry.get_metadata().system, zip::System::Unix);
+        let mode = entry.unix_mode().expect("portable entry permissions");
+        assert_eq!(
+            mode & 0o170000,
+            if entry.is_dir() { 0o040000 } else { 0o100000 }
+        );
+        if entry.name_raw().starts_with(b"Echo/") {
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
     let mut raw = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("Echo/manifest.json")?, &mut raw)?;
     assert!(!raw.contains("disposable private fixture"));
