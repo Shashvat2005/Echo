@@ -1,0 +1,38 @@
+name: Bug report
+description: Reproduce a problem with generated files
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For potential data loss or sensitive vulnerabilities, follow the [security guide](https://github.com/Shashvat2005/Echo/blob/main/SECURITY.md).
+        Remove personal paths, file contents, tokens and device identifiers.
+  - type: input
+    id: version
+    attributes:
+      label: Echo version and operating system
+      placeholder: 0.4.0+7, Windows 11 x64
+    validations:
+      required: true
+  - type: dropdown
+    id: storage
+    attributes:
+      label: Storage
+      options:
+        - Local
+        - Removable
+        - Network
+        - Other or unknown
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps using disposable files
+      description: Include file types, sizes, filesystem and relevant settings.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Actual and expected behavior
+    validations:
+      required: true

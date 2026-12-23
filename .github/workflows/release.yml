@@ -1,0 +1,91 @@
+name: Prepare development release
+on:
+  workflow_dispatch:
+    inputs:
+      macos_run:
+        description: Successful macos branch workflow run ID
+        required: true
+        type: string
+      windows_run:
+        description: Successful windows branch run ID, omit to mark Windows pending
+        required: false
+        type: string
+      create_draft:
+        description: Create a GitHub draft after validation
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: echo-release
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.stage.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Exercise offline release and branch safeguards
+        run: python3 tool/test_publication.py
+      - name: Validate platform runs, sources and digests
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MACOS_RUN: ${{ inputs.macos_run }}
+          WINDOWS_RUN: ${{ inputs.windows_run }}
+        run: |
+          python3 tool/stage_release.py --macos "$MACOS_RUN" --windows "$WINDOWS_RUN" --output dist
+          echo "version=$(awk '/^version: /{print $2; exit}' pubspec.yaml)" >> "$GITHUB_OUTPUT"
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          cat dist/NOTES.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Launch the verified universal app on a clean Mac
+        env:
+          ECHO_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 tool/check_macos_launch.py dist/Echo-*.dmg
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-release
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  draft:
+    needs: verify
+    if: inputs.create_draft && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verified-release
+          path: dist
+      - name: Create a new draft without replacing tags or releases
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          tag="v${VERSION%+*}-build.${VERSION#*+}"
+          refs=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq '.[].ref')
+          releases=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[].tag_name')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs" || grep -Fxq "$tag" <<< "$releases"; then
+            echo "::error::Tag or release $tag already exists"
+            exit 1
+          fi
+          shopt -s nullglob
+          gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Echo ${VERSION%+*} — Build ${VERSION#*+}" --notes-file NOTES.md \
+            Echo-*.dmg Echo-*.exe SHA256SUMS.txt

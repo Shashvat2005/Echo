@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: echo-ci-${{ github.ref }}
+  group: echo-desktop-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   macos:

@@ -1,8 +1,17 @@
 import 'package:echo/home.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 
 void main() {
+  test('folder labels respect native and mixed Windows separators', () {
+    expect(folderLabel('/fixture/photos', paths: p.windows), 'photos');
+    expect(folderLabel(r'D:\fixture/photos\', paths: p.windows), 'photos');
+    expect(folderLabel(r'\\server\share\photos', paths: p.windows), 'photos');
+    expect(folderLabel(r'/fixture/slash\name', paths: p.posix), r'slash\name');
+    expect(folderLabel('/', paths: p.posix), '/');
+  });
+
   testWidgets('scan starts only when a folder is selected', (tester) async {
     var started = false;
     await tester.pumpWidget(
@@ -63,6 +72,7 @@ void main() {
       ),
     );
     await tester.ensureVisible(find.text('Reuse'));
+    expect(find.text('photos'), findsOneWidget);
     expect(find.textContaining('/fixture/photos'), findsOneWidget);
     await tester.tap(find.text('Reuse'));
     expect(restored!['roots'], ['/fixture/photos']);
