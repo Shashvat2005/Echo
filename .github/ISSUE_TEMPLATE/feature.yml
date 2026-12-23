@@ -1,0 +1,18 @@
+name: Feature request
+description: Propose an improvement to a desktop workflow
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow, platform and type of storage. Leave out personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would a good result look like?
+      description: Include how Echo should behave if access changes or storage becomes unavailable.
+    validations:
+      required: true

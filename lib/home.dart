@@ -3,7 +3,13 @@ import 'dart:io';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 import 'design.dart';
+
+String folderLabel(String path, {p.Context? paths}) {
+  final name = (paths ?? p.context).basename(path);
+  return name.isEmpty ? path : name;
+}
 
 class ScanHome extends StatefulWidget {
   const ScanHome({
@@ -214,13 +220,7 @@ class _ScanHomeState extends State<ScanHome> {
                       Icons.folder_outlined,
                       color: theme.colorScheme.primary,
                     ),
-                    title: Text(
-                      path
-                              .split(Platform.pathSeparator)
-                              .where((part) => part.isNotEmpty)
-                              .lastOrNull ??
-                          path,
-                    ),
+                    title: Text(folderLabel(path)),
                     subtitle: Text(
                       path,
                       maxLines: 2,
@@ -398,14 +398,7 @@ class _ScanHomeState extends State<ScanHome> {
                           paths.isEmpty
                               ? 'Scan'
                               : paths
-                                    .map(
-                                      (p) =>
-                                          '$p'
-                                              .split(Platform.pathSeparator)
-                                              .where((e) => e.isNotEmpty)
-                                              .lastOrNull ??
-                                          '$p',
-                                    )
+                                    .map((path) => folderLabel('$path'))
                                     .join(', '),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
