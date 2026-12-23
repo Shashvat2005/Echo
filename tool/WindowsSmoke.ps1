@@ -13,7 +13,9 @@ if (-not (Test-Path $installer)) { throw "Installer missing: $installer" }
 
 $scratch = Join-Path $env:RUNNER_TEMP ("echo-installer-smoke-" + [guid]::NewGuid().ToString('N'))
 $installDir = Join-Path $scratch 'install'
-$dataDir = Join-Path $env:APPDATA ("Echo-Installer-Smoke-" + [guid]::NewGuid().ToString('N'))
+# path_provider uses the executable's CompanyName and ProductName.
+$dataDir = Join-Path $env:APPDATA 'Echo\Echo'
+if (Test-Path -LiteralPath $dataDir) { throw 'Smoke testing requires a fresh Echo profile.' }
 $sentinel = Join-Path $dataDir 'preserve-me.txt'
 New-Item -Path $scratch -ItemType Directory -Force | Out-Null
 New-Item -Path $dataDir -ItemType Directory -Force | Out-Null
@@ -53,13 +55,14 @@ try {
 
     $app = Start-Process -FilePath (Join-Path $installDir 'echo.exe') -PassThru
     try {
-        $deadline = (Get-Date).AddSeconds(30)
+        $deadline = (Get-Date).AddSeconds(45)
+        $dbFile = Join-Path $dataDir 'Echo.sqlite'
         do {
             Start-Sleep -Milliseconds 500
             $app.Refresh()
             if ($app.HasExited) { throw "Installed Echo exited during launch (code $($app.ExitCode))." }
-        } while ($app.MainWindowHandle -eq 0 -and (Get-Date) -lt $deadline)
-        if ($app.MainWindowHandle -eq 0) { throw 'Installed Echo did not expose a main window within 30 seconds.' }
+        } while (($app.MainWindowHandle -eq 0 -or !(Test-Path -LiteralPath $dbFile)) -and (Get-Date) -lt $deadline)
+        if ($app.MainWindowHandle -eq 0) { throw 'Installed Echo did not expose a main window within 45 seconds.' }
     } finally {
         if (-not $app.HasExited) {
             [void]$app.CloseMainWindow()
@@ -67,6 +70,9 @@ try {
         }
     }
 
+    $index = Join-Path $dataDir 'Echo.sqlite'
+    if (!(Test-Path -LiteralPath $index)) { throw 'App launch did not initialize its data store.' }
+    $indexHash = (Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash
     # Re-running the same-version setup exercises repair/reinstall semantics.
     Invoke-Installer
     if ((Get-Content $sentinel -Raw) -ne 'generated installer upgrade and uninstall sentinel') { throw 'Reinstall changed generated user data.' }
@@ -77,6 +83,9 @@ try {
     if ($uninstall.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstall.ExitCode)" }
     if (Test-Path (Join-Path $installDir 'echo.exe')) { throw 'Uninstall left the application executable behind.' }
     if ((Get-Content $sentinel -Raw) -ne 'generated installer upgrade and uninstall sentinel') { throw 'Uninstall changed generated user data.' }
+    if ((Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash -ne $indexHash) {
+        throw 'Setup or uninstall modified the application database.'
+    }
     Write-Host 'Windows installer install, installed-DLL smoke, launch, reinstall and uninstall passed.'
 } finally {
     # The hosted Actions runner is disposable; leave generated fixtures for its teardown.

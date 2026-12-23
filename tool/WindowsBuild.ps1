@@ -35,10 +35,11 @@ foreach ($dll in $crtDlls) { Copy-Item $dll.FullName $bundle -Force }
 
 $dist = Join-Path $root 'build\dist'
 New-Item -Path $dist -ItemType Directory -Force | Out-Null
+$output = Join-Path $dist "Echo-$appVersion+$appBuild-Windows-x64-Setup.exe"
+if (Test-Path -LiteralPath $output) { throw "Installer already exists: $output" }
 $compiler = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
 if (-not (Test-Path $compiler)) { throw "Inno Setup 6 compiler missing: $compiler" }
 & $compiler "/DAppVersion=$appVersion" "/DAppBuild=$appBuild" "/DSetupVersion=$setupVersion" (Join-Path $PSScriptRoot 'windows.iss')
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
-$output = Join-Path $dist "Echo-$appVersion+$appBuild-Windows-x64-Setup.exe"
 if (-not (Test-Path $output)) { throw "Expected installer was not created: $output" }
 Write-Host "Created $output"
