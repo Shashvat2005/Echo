@@ -6,11 +6,14 @@ Echo finds duplicate files, compares folders, and archives development projects 
 
 ![Echo review screen rendered with synthetic data](https://raw.githubusercontent.com/Shashvat2005/Echo/main/docs/screens/after/light/review.png)
 
-<!-- downloads:start -->
-## Download
+## Downloads
 
-Echo 0.4.0+7 is awaiting a public download. Local development packages are ad hoc signed and are not notarized. Gatekeeper may block them. Do not treat a local package as a verified public release.
-<!-- downloads:end -->
+| Platform | Installer | SHA-256 |
+| --- | --- | --- |
+| macOS universal | [Echo 0.4.0+7 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.0+7 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+
+[Development pre-release and installation notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7).
 
 ## Installation
 

@@ -9,14 +9,14 @@ Find duplicate files, compare folders across drives and archive development proj
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20universal-25464C)
 ![Windows](https://img.shields.io/badge/Windows-x64%20target-25464C)
 
-<!-- downloads:start -->
 ## Downloads
 
-| Platform | Development build | Installation |
+| Platform | Installer | SHA-256 |
 | --- | --- | --- |
-| [macOS](https://github.com/Shashvat2005/Echo/tree/macos) | Universal DMG pending publication | [Apple silicon and Intel](docs/RELEASE.md) |
-| [Windows](https://github.com/Shashvat2005/Echo/tree/windows) | x64 installer pending native verification | [Windows 10 and 11 target](docs/WINDOWS.md) |
-<!-- downloads:end -->
+| macOS universal | [Echo 0.4.0+7 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.0+7 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+
+[Development pre-release and installation notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7).
 
 > **Development preview.** Evaluate with generated folders or disposable copies. Keep independent backups. Avoid using this build for personal file cleanup.
 
