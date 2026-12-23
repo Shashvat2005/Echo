@@ -4,12 +4,13 @@ Use the repository root on the target desktop. Both branches use the same code a
 
 ## macOS
 
-Install Xcode with the macOS SDK and finish first-run setup. On an Apple silicon development Mac, both Rust architectures are needed for a universal release.
+Install Xcode with the macOS SDK and finish first-run setup. Both Rust targets are required for a universal release. Xcode may start a build hook without the shell’s toolchain selection. Ensure the selected Rust binaries are first on the build path.
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --component clippy,rustfmt
 export RUSTUP_TOOLCHAIN=1.100.1
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
+export PATH="$(dirname "$(rustup which cargo)"):$PATH"
 flutter doctor -v
 ```
 

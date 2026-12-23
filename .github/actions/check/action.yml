@@ -25,7 +25,24 @@ runs:
         echo "RUSTUP_TOOLCHAIN=1.100.1" >> "$GITHUB_ENV"
         if [[ "$RUNNER_OS" == macOS ]]; then
           rustup target add --toolchain 1.100.1 aarch64-apple-darwin x86_64-apple-darwin
+          # Xcode's nested Dart hook can lose the runner's RUSTUP_TOOLCHAIN.
+          # Bind rustup in this disposable checkout and use its binaries first.
+          rustup override set --path "$GITHUB_WORKSPACE" 1.100.1
+          dirname "$(rustup which --toolchain 1.100.1 cargo)" >> "$GITHUB_PATH"
         fi
+    - name: Check both macOS Rust targets outside the shell override
+      if: runner.os == 'macOS'
+      shell: bash
+      working-directory: native
+      run: |
+        unset RUSTUP_TOOLCHAIN
+        rustup show active-toolchain
+        rustc --version | grep '^rustc 1\.100\.1 '
+        for target in aarch64-apple-darwin x86_64-apple-darwin; do
+          echo "Compiling standard library probe for $target"
+          rustc --target "$target" --crate-name echo_probe --emit=metadata \
+            -o "$RUNNER_TEMP/$target.rmeta" - <<< 'fn main() { println!("Echo"); }'
+        done
     - name: Cache Rust dependencies
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
