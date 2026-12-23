@@ -9,3 +9,7 @@ The original development candidate passed 25 Rust tests on each of ARM64 and tra
 ## Cross-platform packaging
 
 The public repository tracks shared features on main, with per-platform guides and release builds. Windows checks now include junction traversal and restrictions on network-drive recycling. The packaging workflow stages the x64 runtime and checks the installed application on a disposable runner. See [CI](https://github.com/Shashvat2005/Echo/actions) for execution status and [next acceptance milestones](NEXT_SESSION.md) for remaining risks.
+
+## Native CI follow-up
+
+Initial [Desktop CI](https://github.com/Shashvat2005/Echo/actions/runs/51145210080) and [Windows](https://github.com/Shashvat2005/Echo/actions/runs/51145557594) runs found four Vault failures. The ZIP writer defaulted to DOS metadata on Windows. Set the originating system explicitly for all payload and control entries and check that permission and type bits round-trip. The [macOS job](https://github.com/Shashvat2005/Echo/actions/runs/51145554663) was canceled before runner assignment due to hosted arm64 capacity. Use Intel hosted runners for universal builds with a selectable fallback on manual dispatch.
