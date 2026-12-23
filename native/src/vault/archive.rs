@@ -187,7 +187,11 @@ pub(super) fn create(
                 files::category(&path),
                 "Videos" | "Music" | "Archives" | "Images"
             );
+        // The manifest records POSIX mode and type bits on every platform.
+        // The writer otherwise emits a DOS header on Windows, losing those
+        // bits when a reader interprets the attributes.
         let opt = SimpleFileOptions::default()
+            .system(zip::System::Unix)
             .unix_permissions(i.mode)
             .large_file(i.size >= u32::MAX as u64 - 1024 * 1024 * 8)
             .compression_method(if store {
@@ -250,6 +254,7 @@ pub(super) fn create(
         writer.start_file(
             name,
             SimpleFileOptions::default()
+                .system(zip::System::Unix)
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(0o600),
         )?;
