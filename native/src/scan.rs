@@ -101,6 +101,8 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
         let start = p.start;
         p.metrics = Some(metrics::Metrics {
             workers: o.workers.clamp(1, 8),
+            images: o.images,
+            media: o.media,
             phase_start: start,
             ..Default::default()
         });
@@ -156,7 +158,16 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
             .max_open(24)
             .max_depth(if o.recursive { usize::MAX } else { 1 })
             .into_iter();
-        while let Some(x) = walker.next() {
+        loop {
+            let started = Instant::now();
+            let next = walker.next();
+            let elapsed = started.elapsed().as_micros() as u64;
+            metrics::record(|m| {
+                m.enumeration_us += elapsed;
+                m.max_enumeration_us = m.max_enumeration_us.max(elapsed);
+                m.slow_enumerations += u64::from(elapsed >= 50_000);
+            });
+            let Some(x) = next else { break };
             check()?;
             let d = match x {
                 Ok(d) => d,
@@ -196,8 +207,24 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
                 || o.exclude.iter().any(|s| !s.is_empty() && path.contains(s))
                 || name.ends_with(".icloud");
             let started = Instant::now();
+            // On Windows WalkDir retains the OS enumeration record. Directories
+            // still get a fresh no-follow check before descending.
+            #[cfg(windows)]
+            let meta = if d.file_type().is_file() {
+                d.metadata().map_err(std::io::Error::other)
+            } else {
+                walkdir::symlink_metadata(p)
+            };
+            #[cfg(not(windows))]
             let meta = fs::symlink_metadata(p);
-            if skip || meta.as_ref().map_or(true, |m| invalid(m, o.hidden)) {
+            #[cfg(windows)]
+            let unavailable = meta.as_ref().map_or(true, |m| {
+                use walkdir::os::windows::MetadataExt;
+                invalid_attributes(m.file_attributes(), o.hidden)
+            });
+            #[cfg(not(windows))]
+            let unavailable = meta.as_ref().map_or(true, |m| invalid(m, o.hidden));
+            if skip || unavailable {
                 if d.file_type().is_dir() {
                     walker.skip_current_dir()
                 }
@@ -241,6 +268,9 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
                 metrics::record(|m| m.skip("size_or_extension"));
                 continue;
             }
+            #[cfg(windows)]
+            let entry = discovery_entry(path, &meta);
+            #[cfg(not(windows))]
             let entry = inspected(path, &meta);
             let us = started.elapsed().as_micros() as u64;
             metrics::record(|m| {

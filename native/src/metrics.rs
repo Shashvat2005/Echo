@@ -5,6 +5,13 @@ use std::collections::BTreeMap;
 #[derive(Default, serde::Serialize)]
 pub(super) struct Metrics {
     pub workers: usize,
+    pub images: bool,
+    pub media: bool,
+    pub enumeration_us: u64,
+    pub max_enumeration_us: u64,
+    pub slow_enumerations: u64,
+    pub open_us: u64,
+    pub max_open_us: u64,
     pub directories: u64,
     pub encountered: u64,
     pub accepted: u64,
@@ -54,6 +61,15 @@ impl Metrics {
             let ms = self.stages_ms.get(&p.phase).copied().unwrap_or_default()
                 + start.elapsed().as_millis() as u64;
             v["stages_ms"][&p.phase] = json!(ms);
+        }
+        if let Some((t, n)) = self.root_start {
+            let files = self.accepted - n;
+            let ms = t.elapsed().as_millis() as u64;
+            v["roots"][self.roots.len() - 1] = json!(Root {
+                files,
+                elapsed_ms: ms,
+                files_s: files * 1000 / ms.max(1)
+            });
         }
         let ms = |k: &str| v["stages_ms"][k].as_u64().unwrap_or(0);
         let elapsed = p.start.map_or(0, |t| t.elapsed().as_millis() as u64);

@@ -16,7 +16,7 @@ TARGETS = {
 BUILD_INPUTS = ['lib', 'native', 'hook', 'assets', 'test', 'macos', 'windows',
                 'pubspec.yaml', 'pubspec.lock', '.metadata', '.github/actions',
                 '.github/workflows/build-macos.yml', '.github/workflows/build-windows.yml',
-                'tool/windows.iss', 'tool/WindowsBuild.ps1', 'tool/WindowsSmoke.ps1',
+                'tool/windows.iss', 'tool/WindowsBuild.ps1', 'tool/WindowsSmoke.ps1', 'tool/WindowsScan.ps1', 'tool/ScanFixture.cs',
                 'tool/darwin', 'tool/dmg.sh', 'tool/verify_macos.sh', 'tool/check_macos.py',
                 'tool/smoke.py']
 

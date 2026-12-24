@@ -7,15 +7,19 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'compare.dart' show FolderCompare;
 import 'engine.dart';
+import 'scan_benchmark.dart';
 import 'design.dart';
 import 'file_compare.dart';
 import 'home.dart';
 import 'review.dart';
 import 'vault.dart';
 
-Future<void> main() async {
+ScanBenchmark? _benchmark;
+
+Future<void> main(List<String> arguments) async {
   WidgetsFlutterBinding.ensureInitialized();
-  final support = await getApplicationSupportDirectory();
+  _benchmark = await ScanBenchmark.fromArguments(arguments);
+  final support = _benchmark?.output ?? await getApplicationSupportDirectory();
   final engine = await Engine.inDirectory(support);
   runApp(
     ProviderScope(
@@ -68,6 +72,11 @@ class _WorkspaceState extends ConsumerState<Workspace> {
   @override
   void initState() {
     super.initState();
+    final benchmark = _benchmark;
+    if (benchmark != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => measure(benchmark));
+      return;
+    }
     start();
     scheduler = Timer.periodic(
       const Duration(minutes: 1),
@@ -249,6 +258,29 @@ class _WorkspaceState extends ConsumerState<Workspace> {
     } finally {
       if (mounted) await refresh();
     }
+  }
+
+  Future<void> measure(ScanBenchmark test) async {
+    final clock = Stopwatch()..start();
+    if (test.mode == 'discovery') {
+      final report = await engine.call({
+        'cmd': 'discover',
+        'options': test.options,
+      });
+      await test.finish(report, clock);
+      return;
+    }
+    await start();
+    if (!mounted || startupError != null) exit(2);
+    setState(() => options = test.options);
+    await scan();
+    await WidgetsBinding.instance.endOfFrame;
+    if (result == null) exit(3);
+    await test.finish(
+      result!['stats']['diagnostics'],
+      clock,
+      groups: result!['groups'],
+    );
   }
 
   Future<void> scan() async {

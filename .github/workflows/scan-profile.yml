@@ -38,7 +38,7 @@ jobs:
       - name: Generate a native fixture and measure Win32 and standalone Rust
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP 'echo-scan-fixture'
-          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ tool/ScanFixture.cs
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ (Join-Path $PWD 'tool/ScanFixture.cs')
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./ScanFixture.exe $fixture $env:COUNT
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
