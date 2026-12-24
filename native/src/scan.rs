@@ -87,8 +87,36 @@ pub fn run(db: &mut Connection, mut o: Options) -> Result<Value> {
     }
     store::overview(db, id)
 }
-fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
+pub fn probe(mut o: Options) -> Result<Value> {
+    ensure!(!o.roots.is_empty(), "Missing fixture");
+    for s in &mut o.extensions {
+        *s = s.trim_start_matches('.').to_lowercase();
+    }
+    discover(None, 0, &o)?;
+    Ok(status()["diagnostics"].take())
+}
+fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
+    {
+        let mut p = progress();
+        let start = p.start;
+        p.metrics = Some(metrics::Metrics {
+            workers: o.workers.clamp(1, 8),
+            images: o.images,
+            media: o.media,
+            phase_start: start,
+            ..Default::default()
+        });
+    }
     stage("Reading folders", 0);
+    let mut identities = std::collections::HashSet::new();
+    let problem = |path: &str, msg: &str| -> Result<()> {
+        if let Some(db) = db {
+            issue(db, id, path, msg)
+        } else {
+            progress().skipped += 1;
+            Ok(())
+        }
+    };
     let mut roots: Vec<PathBuf> = vec![];
     for root in &o.roots {
         let p = Path::new(root);
@@ -103,58 +131,122 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
         })();
         match result {
             Ok(p) => roots.push(p),
-            Err(e) => issue(db, id, root, &e.to_string())?,
+            Err(e) => {
+                metrics::record(|m| m.skip("unavailable_root"));
+                problem(root, &e.to_string())?
+            }
         }
     }
     roots.sort();
     roots.dedup();
     let mut visited: Vec<PathBuf> = vec![];
-    db.execute_batch("BEGIN")?;
+    if let Some(db) = db {
+        db.execute_batch("BEGIN")?;
+    }
     for root in roots {
         if o.recursive && visited.iter().any(|r| root.starts_with(r)) {
             continue;
         }
         visited.push(root.clone());
+        metrics::record(|m| {
+            m.root_start = Some((Instant::now(), m.accepted));
+            m.roots.push(Default::default());
+        });
         let mut walker = WalkDir::new(&root)
             .follow_root_links(false)
             .follow_links(false)
             .max_open(24)
             .max_depth(if o.recursive { usize::MAX } else { 1 })
             .into_iter();
-        while let Some(x) = walker.next() {
+        loop {
+            let started = Instant::now();
+            let next = walker.next();
+            let elapsed = started.elapsed().as_micros() as u64;
+            metrics::record(|m| {
+                m.enumeration_us += elapsed;
+                m.max_enumeration_us = m.max_enumeration_us.max(elapsed);
+                m.slow_enumerations += u64::from(elapsed >= 50_000);
+            });
+            let Some(x) = next else { break };
             check()?;
             let d = match x {
                 Ok(d) => d,
                 Err(e) => {
-                    issue(
-                        db,
-                        id,
-                        &e.path().unwrap_or(&root).to_string_lossy(),
-                        &e.to_string(),
-                    )?;
+                    metrics::record(|m| {
+                        m.skip("enumeration");
+                        if e.io_error()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                        {
+                            m.permission_errors += 1;
+                        }
+                    });
+                    problem(&e.path().unwrap_or(&root).to_string_lossy(), &e.to_string())?;
                     continue;
                 }
             };
+            metrics::record(|m| {
+                if d.file_type().is_dir() {
+                    m.directories += 1;
+                } else if d.file_type().is_file() {
+                    m.encountered += 1;
+                }
+            });
             let p = d.path();
             let Some(path) = p.to_str() else {
                 if d.file_type().is_dir() {
                     walker.skip_current_dir()
                 }
-                issue(db, id, &p.to_string_lossy(), "Non-UTF-8 path")?;
+                metrics::record(|m| m.skip("encoding"));
+                problem(&p.to_string_lossy(), "Non-UTF-8 path")?;
                 continue;
             };
             let name = d.file_name().to_string_lossy();
-            let skip = protected(p)
+            let protected_path = protected(p);
+            let skip = protected_path
                 || (!o.hidden && d.depth() > 0 && name.starts_with('.'))
                 || o.exclude.iter().any(|s| !s.is_empty() && path.contains(s))
                 || name.ends_with(".icloud");
+            let started = Instant::now();
+            // On Windows WalkDir retains the OS enumeration record. Directories
+            // still get a fresh no-follow check before descending.
+            #[cfg(windows)]
+            let meta = if d.file_type().is_file() {
+                d.metadata().map_err(std::io::Error::other)
+            } else {
+                walkdir::symlink_metadata(p)
+            };
+            #[cfg(not(windows))]
             let meta = fs::symlink_metadata(p);
-            if skip || meta.as_ref().map_or(true, |m| invalid(m, o.hidden)) {
+            #[cfg(windows)]
+            let unavailable = meta.as_ref().map_or(true, |m| {
+                use walkdir::os::windows::MetadataExt;
+                invalid_attributes(m.file_attributes(), o.hidden)
+            });
+            #[cfg(not(windows))]
+            let unavailable = meta.as_ref().map_or(true, |m| invalid(m, o.hidden));
+            if skip || unavailable {
                 if d.file_type().is_dir() {
                     walker.skip_current_dir()
                 }
-                if !skip || protected(p) {
-                    issue(db, id, path, "Protected, linked, offline or inaccessible")?
+                metrics::record(|m| {
+                    if meta
+                        .as_ref()
+                        .is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                    {
+                        m.permission_errors += 1;
+                    }
+                    m.skip(if protected_path {
+                        "protected"
+                    } else if skip {
+                        "excluded"
+                    } else if meta.is_err() {
+                        "metadata_error"
+                    } else {
+                        "linked_offline_or_hidden"
+                    });
+                });
+                if !skip || protected_path {
+                    problem(path, "Protected, linked, offline or inaccessible")?
                 }
                 continue;
             }
@@ -173,36 +265,94 @@ fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
                             .to_lowercase(),
                     ))
             {
+                metrics::record(|m| m.skip("size_or_extension"));
                 continue;
             }
-            let e = match inspected(path, &meta) {
+            #[cfg(windows)]
+            let entry = discovery_entry(path, &meta);
+            #[cfg(not(windows))]
+            let entry = inspected(path, &meta);
+            let us = started.elapsed().as_micros() as u64;
+            metrics::record(|m| {
+                m.metadata_ops += 1;
+                m.metadata_us += us;
+                m.max_metadata_us = m.max_metadata_us.max(us);
+                m.slow_metadata += u64::from(us >= 50_000);
+                m.discovery_opens += u64::from(cfg!(windows));
+            });
+            let e = match entry {
                 Ok(e) => e,
                 Err(e) => {
-                    issue(db, id, path, &e.to_string())?;
+                    metrics::record(|m| {
+                        m.skip("identity_error");
+                        if e.downcast_ref::<std::io::Error>()
+                            .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                        {
+                            m.permission_errors += 1;
+                        }
+                    });
+                    problem(path, &e.to_string())?;
                     continue;
                 }
             };
-            let count=db.prepare_cached("INSERT OR IGNORE INTO files(scan,root,path,dir,identity,stamp,size,modified,allocated,links,category)
+            let count = if let Some(db) = db {
+                let insert = Instant::now();
+                let count=db.prepare_cached("INSERT OR IGNORE INTO files(scan,root,path,dir,identity,stamp,size,modified,allocated,links,category)
  VALUES(?,?,?,?,?,?,?,?,?,?,?)")?.execute(params![id,root.to_str(),path,p.parent().unwrap().to_str(),e.identity,e.stamp,e.size as i64,e.modified,e.allocated as i64,e.links as i64,category(path)])?;
+                metrics::record(|m| m.insertion_us += insert.elapsed().as_micros() as u64);
+                count
+            } else {
+                usize::from(identities.insert(e.identity))
+            };
             if count == 1 {
                 let mut stats = progress();
                 stats.files += 1;
                 stats.bytes += e.size;
+                if let Some(m) = stats.metrics.as_mut() {
+                    m.accepted += 1;
+                    let (since, previous) = *m.sample.get_or_insert((Instant::now(), 0));
+                    if since.elapsed() >= Duration::from_millis(500) {
+                        m.rolling_files_s =
+                            ((m.accepted - previous) as f64 / since.elapsed().as_secs_f64()) as u64;
+                        m.sample = Some((Instant::now(), m.accepted));
+                    }
+                }
                 if stats.files == 1 || stats.files.is_multiple_of(128) {
                     stats.path = path.to_owned();
                 }
                 if stats.files.is_multiple_of(2048) {
                     drop(stats);
-                    db.execute_batch("COMMIT; BEGIN")?;
+                    if let Some(db) = db {
+                        let now = Instant::now();
+                        db.execute_batch("COMMIT; BEGIN")?;
+                        metrics::record(|m| m.commit_us += now.elapsed().as_micros() as u64);
+                    }
                 }
+            } else {
+                metrics::record(|m| m.skip("same_identity"));
             }
         }
+        metrics::record(|m| {
+            if let (Some((t, n)), Some(v)) = (m.root_start.take(), m.roots.last_mut()) {
+                v.files = m.accepted - n;
+                v.elapsed_ms = t.elapsed().as_millis() as u64;
+                v.files_s = v.files * 1000 / v.elapsed_ms.max(1);
+            }
+        });
     }
-    db.execute_batch("COMMIT")?;
+    if let Some(db) = db {
+        let now = Instant::now();
+        db.execute_batch("COMMIT")?;
+        metrics::record(|m| m.commit_us += now.elapsed().as_micros() as u64);
+    }
     ensure!(
         !visited.is_empty(),
         "None of the selected folders were accessible"
     );
+    Ok(())
+}
+fn execute(db: &mut Connection, id: i64, o: &Options) -> Result<()> {
+    discover(Some(db), id, o)?;
     check()?;
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(o.workers.clamp(1, 8))
@@ -271,6 +421,10 @@ fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadP
         if batch.is_empty() {
             break;
         }
+        metrics::record(|m| {
+            m.peak_hash_batch = m.peak_hash_batch.max(batch.len());
+            m.hash_attempts += batch.len() as u64;
+        });
         last = batch.last().unwrap().0;
         let hashes = pool.install(|| {
             batch

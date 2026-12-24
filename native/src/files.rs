@@ -98,7 +98,11 @@ pub fn invalid(m: &Metadata, hidden: bool) -> bool {
 #[cfg(windows)]
 pub fn invalid(m: &Metadata, hidden: bool) -> bool {
     use std::os::windows::fs::MetadataExt;
-    m.file_attributes() & (0x400 | 0x1000 | 0x40000 | 0x400000 | if hidden { 0 } else { 2 }) != 0
+    invalid_attributes(m.file_attributes(), hidden)
+}
+#[cfg(windows)]
+pub(super) fn invalid_attributes(attributes: u32, hidden: bool) -> bool {
+    attributes & (0x400 | 0x1000 | 0x40000 | 0x400000 | if hidden { 0 } else { 2 }) != 0
 }
 /// Reject Windows reparse points before canonicalization can hide the hop.
 /// macOS has system aliases such as /var, so inspect its resolved tree.
@@ -149,7 +153,6 @@ pub(crate) fn details(path: &str, m: &Metadata, _f: Option<&File>) -> Result<Ent
 }
 #[cfg(windows)]
 pub(crate) fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entry> {
-    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::*;
     let opened;
     let file = match f {
@@ -167,6 +170,55 @@ pub(crate) fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entr
             &opened
         }
     };
+    use std::os::windows::fs::MetadataExt;
+    handle_details(
+        path,
+        file,
+        m.len(),
+        m.creation_time(),
+        m.last_write_time(),
+        None,
+    )
+}
+
+// Discovery needs a durable ID and change stamp even for a unique-size
+// file. Ask for attributes only. Never request data or follow a reparse point.
+#[cfg(windows)]
+pub(super) fn discovery_entry(path: &str, enumerated: &walkdir::Metadata) -> Result<Entry> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let start = Instant::now();
+    let opened = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL)
+        .open(path);
+    let us = start.elapsed().as_micros() as u64;
+    metrics::record(|m| {
+        m.open_us += us;
+        m.max_open_us = m.max_open_us.max(us);
+    });
+    use walkdir::os::windows::MetadataExt;
+    handle_details(
+        path,
+        &opened?,
+        enumerated.len(),
+        enumerated.creation_time(),
+        enumerated.last_write_time(),
+        Some(enumerated.file_attributes()),
+    )
+}
+
+#[cfg(windows)]
+fn handle_details(
+    path: &str,
+    file: &File,
+    size: u64,
+    created: u64,
+    modified: u64,
+    enumerated: Option<u32>,
+) -> Result<Entry> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
     let mut basic = FILE_BASIC_INFO::default();
     let mut stdinfo = FILE_STANDARD_INFO::default();
@@ -189,23 +241,39 @@ pub(crate) fn details(path: &str, m: &Metadata, f: Option<&File>) -> Result<Entr
             bail!(std::io::Error::last_os_error())
         }
     }
+    if let Some(attributes) = enumerated {
+        // Reject stale directory records, including a newly hidden, offline
+        // or linked item. All destructive operations still reopen and verify.
+        ensure!(
+            basic.FileAttributes == attributes
+                && info.dwFileAttributes == basic.FileAttributes
+                && basic.FileAttributes
+                    & (FILE_ATTRIBUTE_DIRECTORY
+                        | FILE_ATTRIBUTE_REPARSE_POINT
+                        | FILE_ATTRIBUTE_OFFLINE
+                        | 0x40000
+                        | 0x400000)
+                    == 0
+                && stdinfo.EndOfFile as u64 == size
+                && basic.CreationTime as u64 == created
+                && basic.LastWriteTime as u64 == modified,
+            "File changed during enumeration"
+        );
+    }
     let identity = format!(
         "{}:{}:{}",
         info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
     );
     let stamp = format!(
         "{identity}:{}:{}:{}:{}",
-        m.len(),
-        m.creation_time(),
-        m.last_write_time(),
-        basic.ChangeTime
+        size, created, modified, basic.ChangeTime
     );
     Ok(Entry {
         path: path.into(),
         stamp,
         identity,
-        size: m.len(),
-        modified: (m.last_write_time() / 10000) as i64 - 11644473600000,
+        size,
+        modified: (modified / 10000) as i64 - 11644473600000,
         allocated: stdinfo.AllocationSize.max(0) as u64,
         links: info.nNumberOfLinks as u64,
     })

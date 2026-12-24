@@ -52,6 +52,14 @@ jobs:
         env:
           ECHO_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./tool/WindowsSmoke.ps1
+      - name: Preserve the tested bundle for isolated VM profiling
+        if: github.ref == 'refs/heads/windows'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: Windows-scan-bundle
+          path: build/windows/x64/runner/Release/
+          retention-days: 3
+          if-no-files-found: error
       - name: Record installer digest and source
         shell: pwsh
         run: |

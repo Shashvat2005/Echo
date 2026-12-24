@@ -70,6 +70,14 @@ try {
         }
     }
 
+    $generator = Join-Path $scratch 'ScanFixture.exe'
+    & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ "/out:$generator" (Join-Path $PSScriptRoot 'ScanFixture.cs')
+    if ($LASTEXITCODE) { throw 'Failed to build the NTFS fixture generator' }
+    $fixture = Join-Path $scratch 'data10'
+    & $generator $fixture 10000
+    if ($LASTEXITCODE) { throw 'Failed to generate the NTFS fixture' }
+    & (Join-Path $PSScriptRoot 'WindowsScan.ps1') -Application (Join-Path $installDir 'echo.exe') -Fixture $fixture
+
     $index = Join-Path $dataDir 'Echo.sqlite'
     if (!(Test-Path -LiteralPath $index)) { throw 'App launch did not initialize its data store.' }
     $indexHash = (Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash

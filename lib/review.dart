@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'engine.dart';
 import 'design.dart';
 import 'reports.dart';
+import 'scan_diagnostics.dart';
 import 'selection.dart';
 
 String when(int ms) => DateTime.fromMillisecondsSinceEpoch(
@@ -865,6 +866,8 @@ class _ReviewState extends State<Review> {
                     '${picked.length} selected · ${space(allocated)}',
                   ),
                 ),
+              if (stats['diagnostics'] case final Map<String, dynamic> report)
+                CopyDiagnostics(report, compact: true),
               PopupMenuButton<String>(
                 enabled: !exporting,
                 tooltip: 'Export all groups',

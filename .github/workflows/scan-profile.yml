@@ -1,0 +1,69 @@
+name: Windows scan measurements
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Generated file count
+        type: choice
+        options: ['10000', '100000']
+        default: '10000'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/scan-profile.yml']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      COUNT: ${{ inputs.count || '10000' }}
+      RUSTUP_TOOLCHAIN: 1.100.1
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Compile standalone discovery and the release DLL
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo build --manifest-path native/Cargo.toml --release --locked --lib --example discover
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: scan-tools
+          path: |
+            native/target/release/examples/discover.exe
+            native/target/release/echo_core.dll
+          retention-days: 7
+      - name: Generate a native fixture and measure Win32 and standalone Rust
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'echo-scan-fixture'
+          & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ (Join-Path $PWD 'tool/ScanFixture.cs')
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./ScanFixture.exe $fixture $env:COUNT
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./native/target/release/examples/discover.exe $fixture
+      - name: Install the checksum-pinned public build 7 on the disposable runner
+        run: |
+          $file = Join-Path $env:RUNNER_TEMP 'baseline.exe'
+          Invoke-WebRequest 'https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-Windows-x64-Setup.exe' -OutFile $file
+          if ((Get-FileHash $file).Hash -ne '4ef1a6efde7a2ab2846214c3d1d56a93eb736b93366147fa2ea02d18eec9141a') { throw 'Wrong build 7 artifact' }
+          $proc = Start-Process $file -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$env:RUNNER_TEMP\baseline`""
+          if ($proc.ExitCode) { throw 'Baseline setup failed' }
+      - name: Compare the original and instrumented engines on the same files
+        timeout-minutes: 15
+        run: |
+          $fixture = Join-Path $env:RUNNER_TEMP 'echo-scan-fixture'
+          python tool/scan_profile.py "$env:RUNNER_TEMP\baseline\echo_core.dll" $fixture $env:COUNT original | Tee-Object -FilePath original.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tool/scan_profile.py native/target/release/echo_core.dll $fixture $env:COUNT instrumented | Tee-Object -FilePath instrumented.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $fields = 'files','skipped','groups','duplicates','redundant'
+          $old = Get-Content original.jsonl | ConvertFrom-Json | Select-Object -First 1
+          $new = Get-Content instrumented.jsonl | ConvertFrom-Json | Select-Object -First 1
+          foreach ($field in $fields) { if ($old.$field -ne $new.$field) { throw "Scan mismatch: $field" } }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: scan-timings
+          path: '*.jsonl'
+          retention-days: 14
