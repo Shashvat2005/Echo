@@ -122,3 +122,70 @@ Same machine, generators and measurement boundaries as above. The ARM64 library 
 The mixed project occupied 50,564,134 logical bytes. Echo excluded 12,993,390 bytes of generated Python caches and kept all 1,000 package directories. The verified ZIP occupied 16,367,119 bytes. Exclusions and compression reduced the stored representation by **34,197,015 bytes (67.63%)**. All originals remained in place. Physical space reclaimed was zero. The ZIP64 fixture restored 4,294,967,324 bytes from a 4,175,975-byte archive.
 
 [Exhaustive folder review](tool/folder_exhaustive.py) returned 1,872 pairs across six depth and scope combinations. All matched an independent multiset comparison. With 1,000 folders sharing one payload, the first page including index construction took 4.511 ms. The next and previous pages took 0.809 and 0.820 ms. That larger test did not enumerate all pairs. The [48 PNG scan](tool/image_bench.py) took 58 ms initially and 3 ms on repeat. The first preview took 8.3 and 7.0 ms respectively. The earlier profile-mode scroll and ordinary scan measurements above remain separate.
+
+## 0.4.1 build 8 · Windows scan investigation
+
+Build 7 uses the release Rust DLL through Dart FFI. Flutter calls the engine from an isolate and polls status every 200 ms. There is no Dart scanner fallback. The only sleep in the scan loop is a 40 ms wait while paused. The displayed count represents accepted independent files after insertion into the index.
+
+### Where time went
+
+On macOS the metadata already includes the device, inode and link count. On Windows, Build 7 repeated a path query and requested data access to get file identity. Build 8 reuses the Windows enumeration record and opens a no-follow handle for attributes alone. It verifies the record against the handle. Full content checks on duplicate candidates and safety checks before cleanup remain in place.
+
+This change alone was insufficient. In the [initial 100,000-file experiment](https://github.com/Shashvat2005/Echo/actions/runs/51549544067), standalone discovery took 2.22 s, compared with 37.46 s with the database. The first seven scans matched before the eighth timed out. Build 7 and the metadata trial needed 159.82 and 166.76 s for cold exact scanning. Storage and hashing had to be measured separately.
+
+On Windows the final candidate prepares the insert and update statements once and batches up to 16,384 SQLite rows per transaction. Work for hashing still arrives in groups of at most 256 files. The scan connection uses a 64 MiB SQLite cache budget and checkpoints the write-ahead log less often. Synchronous writes remain FULL. Interrupted scan transactions roll back before the terminal status is recorded. File operations and the recovery journal retain their original safeguards.
+
+### Reproduce
+
+Run [Windows scan measurements](.github/workflows/scan-profile.yml) from main. Select 10,000 or 100,000 files. The workflow checks the public Build 7 installer against a pinned digest, installs it on an ephemeral runner and compares its DLL with the current release engine. [ScanFixture](tool/ScanFixture.cs) generates a flat directory, nested source paths, varying sizes, repeated content and small PNGs on local NTFS. Both media options are on for advanced runs. The fixture lacks a video decoding workload. Rust tests separately cover junctions, long paths, hard links and an offline placeholder. Network outages and access-denied performance were not benchmarked.
+
+Cold means a fresh Echo index. Warm means a second scan using the existing index. OS file caches remain active. The current engine runs first. Build 7 phase transitions are sampled every 50 ms and a short stage may be missed. Build 8 records stage durations internally. The standalone probe runs the same traversal without Flutter, SQLite or hashing, using a set for identity deduplication. Peak memory includes the Python host and is cumulative within one process.
+
+### Native Windows measurements
+
+Windows Server 2022 x64, one run per configuration, three hash workers. Times include database initialization, scanning and result aggregation through the DLL. The [10,000-file](https://github.com/Shashvat2005/Echo/actions/runs/51585866397) and [100,000-file](https://github.com/Shashvat2005/Echo/actions/runs/51585866042) comparisons passed. Each size used a separate runner.
+
+| Files | Scan | Build 7 | Build 8 | Speedup |
+| ---: | --- | ---: | ---: | ---: |
+| 10,000 | Exact cold | 2.693 s | 1.054 s | 2.56× |
+| 10,000 | Exact warm | 1.792 s | 1.166 s | 1.54× |
+| 10,000 | Advanced cold | 2.752 s | 1.143 s | 2.41× |
+| 10,000 | Advanced warm | 2.097 s | 0.716 s | 2.93× |
+| 100,000 | Exact cold | 158.806 s | 26.551 s | 5.98× |
+| 100,000 | Exact warm | 69.060 s | 19.193 s | 3.60× |
+| 100,000 | Advanced cold | 162.840 s | 28.112 s | 5.79× |
+| 100,000 | Advanced warm | 71.756 s | 20.690 s | 3.47× |
+
+Both versions found two groups, 2,018 duplicate files at 10,000 and 20,198 at 100,000. No files were skipped. Warm scans reused 9,071 and 100,000 hashes, respectively, and read zero bytes for hashing.
+
+At 100,000 files the Win32 baseline took 178 ms. Standalone Rust discovery took 2.25 s. Cold exact discovery with indexing improved from approximately 37.58 s (2,661 files/s) to 4.00 s (24,994 files/s). The new engine spent 2.02 s collecting metadata, 0.95 s inserting rows and 0.52 s committing discovery. The hashing stage including database work fell from approximately 109 to 15.27 s for 164,971,552 bytes, about 1.44 to 10.31 MiB/s. Build 8 spent 13.75 s checking and reading candidates and hashing them, 0.49 s updating rows and 0.97 s committing hash updates.
+
+The 100,000-file cold exact run consumed 37.33 versus 34.53 CPU seconds, or 0.24 versus 1.30 average cores. Process peak working set grew from 50.2 to 108.7 MiB. At 10,000 files, Build 8 took 1.32, 1.05 and 0.89 seconds with one, three and six hash workers. These single observations do not justify changing the default for all storage devices. The measurements support database write overhead as a bottleneck. The larger page cache, transaction sizes and checkpoint interval were tested together.
+
+### Installed app and Parallels
+
+On a [fresh Windows Server 2022 runner](https://github.com/Shashvat2005/Echo/actions/runs/51585866386), direct Win32 enumeration took 15.84 ms. Through the installed Flutter app and release DLL, discovery without SQLite took 198 ms. Complete exact and advanced scans took 1,397 and 1,403 ms. Both returned two groups from 10,000 files. The installed bytes matched the release bundle. Start-up, reinstall, uninstall and database preservation passed.
+
+A Windows 11 ARM64 Parallels guest ran the same x64 application bundle under emulation on local NTFS. A fresh test profile was used for each application run. The existing personal profile was not used. The times below start in Flutter after the first frame.
+
+| Files | FFI discovery | Exact total | Discovery within exact | Advanced total | Discovery within advanced |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 10,000 | 1.62 s | 7.18 s | 1.06 s | 3.13 s | 1.30 s |
+| 100,000 | 9.98 s | 75.43 s | 7.55 s | 33.23 s | 8.43 s |
+
+The VM's ordinary enumeration took 230 ms at 10,000 files. The original standalone Rust traversal spent 4.36 of 4.84 s in metadata. The final exact scan at 100,000 spent 4.64 s on metadata, 1.42 s inserting rows and 0.66 s committing discovery. Seven hash commits took 1.97 s. File checking, reading and hashing took 57.67 s. Every file in that fixture had a size match. Ambient load and filesystem cache affected these runs substantially. The faster advanced result does not show that enabling analysis makes scans faster.
+
+### macOS checks
+
+On an M2 Pro the original packaged engine and the final release library scanned the same APFS tree four times per version, reversing order for the second pair. Each cold run used a new database. These medians include storage variation and concurrent machine activity.
+
+| Files | Workload | Build 7 cold / warm | Build 8 cold / warm |
+| ---: | --- | ---: | ---: |
+| 10,000 | Exact | 406.5 / 213 ms | 402 / 228.5 ms |
+| 10,000 | Advanced | 373.5 / 217.5 ms | 382.5 / 214 ms |
+| 100,000 | Exact | 10.31 / 4.49 s | 11.42 / 5.37 s |
+| 100,000 | Advanced | 10.83 / 5.18 s | 12.47 / 5.41 s |
+
+The 100,000-file medians were slower on macOS. Exact cold trials ranged from 9.78 to 22.76 s for Build 7 and 9.77 to 15.75 s for Build 8. Recheck under isolated load before distributing a macOS update. Scope, group counts, duplicate counts and skips matched throughout.
+
+The reported 10 files/s remains unexplained. Copy live and completed scan diagnostics on the affected laptop using the same local folder. Root entries are anonymous, in normalized traversal order. Open latency is included in metadata time. Slow metadata and enumeration calls use a 50 ms threshold. Review the active stage, storage latency, access failures and commit timing before attributing a cause.

@@ -2,9 +2,9 @@
 
 Start with [progress](PROGRESS.md), [feature evidence](FEATURE_MATRIX.md) and the relevant platform guide. Develop on main. Maintain the macos and windows branches from the shared tree and the corresponding README templates. Keep every previously distributed artifact intact. Use only disposable, generated data for tests, and never empty a system bin.
 
-## Build 7 checkpoint
+## Windows scan investigation
 
-After the Windows fixes, the runs were [Desktop CI](https://github.com/Shashvat2005/Echo/actions/runs/51348156177) at `3f42981`, [macOS](https://github.com/Shashvat2005/Echo/actions/runs/51348156269) at `eedd2b7` and [Windows](https://github.com/Shashvat2005/Echo/actions/runs/51348156499) at `130dde2`. Windows passed installation, launch, reinstall and uninstall. For the subsequent macOS toolchain fix, check the latest native runs on all three branches, follow [release verification](docs/releasing.md) and check the tag and any existing draft before publication.
+[Build 8](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) targets main `ac1f3f0`. The [Windows installer](https://github.com/Shashvat2005/Echo/actions/runs/51585866386) is from `5023ea9`. [Build 7](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7) remains available. Review [measurements](BENCHMARKS.md) before changing the scanner. The 10 files/s report needs a live aggregate report from the affected laptop. Check whether enumeration, attribute opens, SQLite or hashing dominates. Keep the index and security settings intact for the first comparison. The 100,000-file native Windows cold exact run improved from 158.81 to 26.55 seconds. Recheck the slower large macOS medians before publishing a macOS update.
 
 ## Next acceptance milestones
 
