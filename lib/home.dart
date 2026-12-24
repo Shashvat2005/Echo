@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'design.dart';
+import 'scan_diagnostics.dart';
 
 String folderLabel(String path, {p.Context? paths}) {
   final name = (paths ?? p.context).basename(path);
@@ -670,7 +671,13 @@ class ScanProgress extends StatelessWidget {
                 ),
                 if (scanning) metric('Skipped', '${status['skipped'] ?? 0}'),
                 metric('Elapsed', '${elapsed}s'),
-                metric('Read speed', '${bytes(speed)}/s'),
+                if (phase == 'Reading folders' && status['diagnostics'] != null)
+                  metric(
+                    'Discovery',
+                    "${status['diagnostics']['discovery_files_s']} files/s",
+                  )
+                else
+                  metric('Read speed', '${bytes(speed)}/s'),
                 if (scanning)
                   metric(
                     'Duplicate files',
@@ -687,6 +694,9 @@ class ScanProgress extends StatelessWidget {
             Wrap(
               spacing: 12,
               children: [
+                if (status['diagnostics']
+                    case final Map<String, dynamic> report)
+                  CopyDiagnostics(report),
                 OutlinedButton.icon(
                   onPressed: cancelled ? null : onPause,
                   icon: Icon(paused ? Icons.play_arrow : Icons.pause),

@@ -1264,3 +1264,49 @@ fn photo_tone_corroboration_scope_and_cache() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn discovery_diagnostics_exclude_paths_and_match_scan() -> Result<()> {
+    let _lock = RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let t = tempdir()?;
+    let root = t.path().join("private-folder-name");
+    fs::create_dir(&root)?;
+    fs::write(root.join("private-file-name"), b"match")?;
+    fs::write(root.join("other"), b"match")?;
+    fs::hard_link(root.join("other"), root.join("alias"))?;
+    fs::write(root.join(".hidden"), b"hidden")?;
+    let options = json!({"roots":[root]});
+    let probe = request(json!({"cmd":"discover","options":options}))?;
+    let db = t.path().join("db");
+    let output = request(json!({"cmd":"scan","options":options,"db":db}))?;
+    let scan = &output["stats"]["diagnostics"];
+    for report in [&probe, scan] {
+        assert_eq!(report["details"]["accepted"], 2);
+        assert_eq!(report["details"]["skipped"]["same_identity"], 1);
+        assert_eq!(report["details"]["skipped"]["excluded"], 1);
+        assert_eq!(report["discovery_content_bytes"], 0);
+        assert!(!report.to_string().contains("private-"));
+        assert!(!report.to_string().contains("alias"));
+    }
+    assert_eq!(probe["hash_bytes"], 0);
+    assert_eq!(scan["hash_bytes"], 10);
+    assert_eq!(output["groups"], 1);
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn stale_discovery_record_is_rejected() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("changed.txt");
+    fs::write(&path, b"before")?;
+    let record = walkdir::symlink_metadata(&path)?;
+    let name = path.to_str().unwrap();
+    assert_eq!(
+        files::discovery_entry(name, &record)?.stamp,
+        files::inspect(name)?.stamp
+    );
+    fs::write(&path, b"after")?;
+    assert!(files::discovery_entry(name, &record).is_err());
+    Ok(())
+}
