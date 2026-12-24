@@ -11,9 +11,9 @@ Echo finds duplicate files, compares folders, and archives development projects 
 | Platform | Installer | SHA-256 |
 | --- | --- | --- |
 | macOS universal | [Echo 0.4.0+7 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
-| Windows x64 | [Echo 0.4.0+7 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.1+8 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
 
-[Development pre-release and installation notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7).
+[Windows scan diagnostics](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) · [Build 7 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7)
 
 ## Installation
 
