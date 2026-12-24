@@ -3,6 +3,7 @@ mod files;
 mod folder_index;
 mod folders;
 mod media;
+mod metrics;
 mod safety;
 mod scan;
 mod schedule;
@@ -22,6 +23,8 @@ use std::{
 
 #[derive(Default, serde::Serialize)]
 struct Progress {
+    #[serde(skip)]
+    metrics: Option<metrics::Metrics>,
     phase: String,
     project: String,
     archive_bytes: u64,
@@ -63,6 +66,9 @@ fn status() -> Value {
         p.sample = Some((now, p.read));
     }
     let mut out = json!(&*p);
+    if let Some(m) = &p.metrics {
+        out["diagnostics"] = m.snapshot(&p);
+    }
     out["elapsed"] = json!(p.start.map_or(0, |i| i.elapsed().as_millis()));
     out["paused"] = json!(PAUSE.load(Relaxed));
     out["cancelled"] = json!(CANCEL.load(Relaxed));
@@ -77,6 +83,10 @@ fn check() -> Result<()> {
 }
 fn stage(name: &str, n: u64) {
     let mut p = progress();
+    let Progress { phase, metrics, .. } = &mut *p;
+    if let Some(m) = metrics {
+        m.stage(phase);
+    }
     p.phase = name.into();
     p.total = n;
     p.done = 0;
@@ -90,7 +100,10 @@ fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
 pub fn request(q: Value) -> Result<Value> {
     let cmd = string(&q, "cmd")?;
     match cmd {
-        "status" => return Ok(status()),
+        "status" => {
+            metrics::record(|m| m.status_polls += 1);
+            return Ok(status());
+        }
         "cancel" => {
             CANCEL.store(true, Relaxed);
             return Ok(status());
@@ -109,6 +122,9 @@ pub fn request(q: Value) -> Result<Value> {
         phase: "Preparing".into(),
         ..Default::default()
     };
+    if cmd == "discover" {
+        return scan::probe(serde_json::from_value(q["options"].clone())?);
+    }
     let path = string(&q, "db")?;
     let _operation = if cmd.starts_with("vault")
         || matches!(
