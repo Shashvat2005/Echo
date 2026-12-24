@@ -15,7 +15,7 @@ permissions:
 jobs:
   measure:
     runs-on: windows-2022
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       COUNT: ${{ inputs.count || '10000' }}
       RUSTUP_TOOLCHAIN: 1.100.1
@@ -51,18 +51,19 @@ jobs:
           $proc = Start-Process $file -Wait -PassThru -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$env:RUNNER_TEMP\baseline`""
           if ($proc.ExitCode) { throw 'Baseline setup failed' }
       - name: Compare the original and instrumented engines on the same files
-        timeout-minutes: 15
+        timeout-minutes: 30
         run: |
           $fixture = Join-Path $env:RUNNER_TEMP 'echo-scan-fixture'
-          python tool/scan_profile.py "$env:RUNNER_TEMP\baseline\echo_core.dll" $fixture $env:COUNT original | Tee-Object -FilePath original.jsonl
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python tool/scan_profile.py native/target/release/echo_core.dll $fixture $env:COUNT instrumented | Tee-Object -FilePath instrumented.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python tool/scan_profile.py "$env:RUNNER_TEMP\baseline\echo_core.dll" $fixture $env:COUNT original | Tee-Object -FilePath original.jsonl
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $fields = 'files','skipped','groups','duplicates','redundant'
           $old = Get-Content original.jsonl | ConvertFrom-Json | Select-Object -First 1
           $new = Get-Content instrumented.jsonl | ConvertFrom-Json | Select-Object -First 1
           foreach ($field in $fields) { if ($old.$field -ne $new.$field) { throw "Scan mismatch: $field" } }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
         with:
           name: scan-timings
           path: '*.jsonl'
