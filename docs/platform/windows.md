@@ -11,13 +11,17 @@ Echo finds duplicate files, compares folders, and archives development projects 
 | Platform | Installer | SHA-256 |
 | --- | --- | --- |
 | macOS universal | [Echo 0.4.0+7 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
-| Windows x64 | [Echo 0.4.0+7 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/Echo-0.4.0%2B7-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.0-build.7/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.1+8 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
 
-[Development pre-release and installation notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7).
+[Windows scan diagnostics](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) · [Build 7 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7)
 
 ## Installation
 
 Compare the installer hash with the release checksum using PowerShell. Run Setup, choose a per-user directory and optionally add a desktop shortcut. Use Windows Installed apps to uninstall. Confirm the source before trusting an unsigned package. Keep SmartScreen enabled.
+
+## Measuring a slow scan
+
+Build 8 adds **Copy scan diagnostics** while a scan is running. In Review, select the speedometer beside Export. Paste the report into a text file. It includes timings and counters without filenames or paths. Compare the same folder with photo and media options off and on. Note whether the index was warm and whether the drive was local or external.
 
 ## Access and recovery
 
