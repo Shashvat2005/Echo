@@ -8,6 +8,11 @@ use std::{
 };
 use walkdir::WalkDir;
 
+// The read/compute batches stay small for pause and cancellation. On Windows
+// regroup only SQLite writes to avoid flushing the WAL every 256 hashes.
+const DISCOVERY_COMMIT: u64 = if cfg!(windows) { 16_384 } else { 2048 };
+const HASH_COMMIT: usize = if cfg!(windows) { 16_384 } else { 256 };
+
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(default)]
 pub struct Options {
@@ -60,6 +65,10 @@ pub fn run(db: &mut Connection, mut o: Options) -> Result<Value> {
     for s in &mut o.extensions {
         *s = s.trim_start_matches('.').to_lowercase()
     }
+    // Only this scan connection. Keep WAL and synchronous=FULL. Larger scans
+    // churn several secondary indexes well beyond the usual 16 MiB cache.
+    #[cfg(windows)]
+    db.execute_batch("PRAGMA cache_size=-65536; PRAGMA wal_autocheckpoint=16384;")?;
     db.execute(
         "INSERT INTO scans(options,state) VALUES(?,'Running')",
         [serde_json::to_string(&o)?],
@@ -143,6 +152,9 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
     if let Some(db) = db {
         db.execute_batch("BEGIN")?;
     }
+    let mut insert_file=db.map(|db| db.prepare(
+        "INSERT OR IGNORE INTO files(scan,root,path,dir,identity,stamp,size,modified,allocated,links,category)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?)")).transpose()?;
     for root in roots {
         if o.recursive && visited.iter().any(|r| root.starts_with(r)) {
             continue;
@@ -295,11 +307,26 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
                     continue;
                 }
             };
-            let count = if let Some(db) = db {
+            let count = if let Some(stmt) = &mut insert_file {
                 let insert = Instant::now();
-                let count=db.prepare_cached("INSERT OR IGNORE INTO files(scan,root,path,dir,identity,stamp,size,modified,allocated,links,category)
- VALUES(?,?,?,?,?,?,?,?,?,?,?)")?.execute(params![id,root.to_str(),path,p.parent().unwrap().to_str(),e.identity,e.stamp,e.size as i64,e.modified,e.allocated as i64,e.links as i64,category(path)])?;
-                metrics::record(|m| m.insertion_us += insert.elapsed().as_micros() as u64);
+                let count = stmt.execute(params![
+                    id,
+                    root.to_str(),
+                    path,
+                    p.parent().unwrap().to_str(),
+                    e.identity,
+                    e.stamp,
+                    e.size as i64,
+                    e.modified,
+                    e.allocated as i64,
+                    e.links as i64,
+                    category(path)
+                ])?;
+                let us = insert.elapsed().as_micros() as u64;
+                metrics::record(|m| {
+                    m.insertion_us += us;
+                    m.max_insert_us = m.max_insert_us.max(us);
+                });
                 count
             } else {
                 usize::from(identities.insert(e.identity))
@@ -320,12 +347,12 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
                 if stats.files == 1 || stats.files.is_multiple_of(128) {
                     stats.path = path.to_owned();
                 }
-                if stats.files.is_multiple_of(2048) {
+                if stats.files.is_multiple_of(DISCOVERY_COMMIT) {
                     drop(stats);
                     if let Some(db) = db {
                         let now = Instant::now();
                         db.execute_batch("COMMIT; BEGIN")?;
-                        metrics::record(|m| m.commit_us += now.elapsed().as_micros() as u64);
+                        metrics::record(|m| m.commit(now));
                     }
                 }
             } else {
@@ -343,7 +370,7 @@ fn discover(db: Option<&Connection>, id: i64, o: &Options) -> Result<()> {
     if let Some(db) = db {
         let now = Instant::now();
         db.execute_batch("COMMIT")?;
-        metrics::record(|m| m.commit_us += now.elapsed().as_micros() as u64);
+        metrics::record(|m| m.commit(now));
     }
     ensure!(
         !visited.is_empty(),
@@ -414,7 +441,16 @@ fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadP
         },
         count,
     );
+    if count == 0 {
+        return Ok(());
+    }
     let mut last = 0i64;
+    let mut pending = 0;
+    let mut update = db.prepare(if partial {
+        "UPDATE files SET partial=? WHERE id=?"
+    } else {
+        "UPDATE files SET hash=? WHERE id=?"
+    })?;
     loop {
         check()?;
         let batch=db.prepare_cached("SELECT f.id,path,stamp FROM work w JOIN files f ON f.id=w.id WHERE w.id>? ORDER BY w.id LIMIT 256")?.query_map([last],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -426,6 +462,7 @@ fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadP
             m.hash_attempts += batch.len() as u64;
         });
         last = batch.last().unwrap().0;
+        let started = Instant::now();
         let hashes = pool.install(|| {
             batch
                 .par_iter()
@@ -439,23 +476,42 @@ fn hash_stage(db: &mut Connection, id: i64, partial: bool, pool: &rayon::ThreadP
                 .collect::<Vec<_>>()
         });
         check()?;
-        let tx = db.transaction()?;
+        metrics::record(|m| m.hash_compute_us += started.elapsed().as_micros() as u64);
+        let writing = Instant::now();
+        if pending == 0 {
+            db.execute_batch("BEGIN")?;
+        }
+        pending += batch.len();
         for ((key, path, _), hash) in batch.into_iter().zip(hashes) {
             match hash {
                 Ok(h) => {
-                    tx.prepare_cached(if partial {
-                        "UPDATE files SET partial=? WHERE id=?"
-                    } else {
-                        "UPDATE files SET hash=? WHERE id=?"
-                    })?
-                    .execute(params![h, key])?;
+                    update.execute(params![h, key])?;
                 }
-                Err(e) => issue(&tx, id, &path, &e.to_string())?,
+                Err(e) => issue(db, id, &path, &e.to_string())?,
             }
         }
-        tx.commit()?;
+        metrics::record(|m| m.hash_update_us += writing.elapsed().as_micros() as u64);
+        if pending >= HASH_COMMIT {
+            commit_hashes(db)?;
+            pending = 0;
+        }
+    }
+    if pending != 0 {
+        commit_hashes(db)?;
     }
     db.execute("DELETE FROM work", [])?;
+    Ok(())
+}
+
+// run() rolls back any incomplete batch before saving the terminal state.
+fn commit_hashes(db: &Connection) -> Result<()> {
+    check()?;
+    let now = Instant::now();
+    db.execute_batch("COMMIT")?;
+    metrics::record(|m| {
+        m.hash_commit_us += now.elapsed().as_micros() as u64;
+        m.hash_commits += 1;
+    });
     Ok(())
 }
 

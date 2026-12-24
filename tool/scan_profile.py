@@ -20,14 +20,19 @@ def run(db, mode, workers, cache):
     started = time.perf_counter()
     cpu = time.process_time()
     phases = {}
+    last_progress = [None, started]
     finish = threading.Event()
 
     def poll():
         while not finish.wait(.05):
             p = request(db, 'status')
             phases.setdefault(p['phase'], p['elapsed'])
-            if time.perf_counter() - started > 45 and p['phase'] == 'Reading folders' and p['files'] < 1000:
-                print('Stalled discovery', p['files'], p.get('diagnostics'), flush=True)
+            state = (p['phase'], p['files'], p['done'], p['read'])
+            if last_progress[0] != state:
+                last_progress[:] = [state, time.perf_counter()]
+            if time.perf_counter() - last_progress[1] > 90 or (
+                    time.perf_counter() - started > 45 and p['phase'] == 'Reading folders' and p['files'] < 1000):
+                print('Stalled scan', state, p.get('diagnostics'), flush=True)
                 request(db, 'cancel')
                 return
 
@@ -50,9 +55,14 @@ def run(db, mode, workers, cache):
                   elapsed_ms=ms, cpu_ms=round((time.process_time() - cpu) * 1000),
                   discovery_ms=discovery, files_s=round(count*1000/max(discovery, 1)) if discovery else None,
                   stages=timing or phases)
+    if modern:
+        fields = ('metadata_us', 'open_us', 'enumeration_us', 'insertion_us', 'commit_us',
+                  'max_commit_us', 'discovery_commits', 'hash_compute_us', 'hash_update_us',
+                  'hash_commit_us', 'hash_commits')
+        result.update({k:diag['details'][k] for k in fields})
     if os.name == 'nt':
         counters = (ctypes.c_size_t * 12)()
-        if ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.windll.kernel32.GetCurrentProcess(), ctypes.byref(counters), ctypes.sizeof(counters)):
+        if ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.c_void_p(-1), ctypes.byref(counters), ctypes.sizeof(counters)):
             result['process_peak_bytes'] = counters[1]
     print(json.dumps(result), flush=True)
     assert output['state'] == 'Complete' and stats['files'] == count and output['groups'] >= 2

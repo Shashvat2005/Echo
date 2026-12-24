@@ -24,6 +24,13 @@ pub(super) struct Metrics {
     pub max_metadata_us: u64,
     pub insertion_us: u64,
     pub commit_us: u64,
+    pub discovery_commits: u64,
+    pub max_insert_us: u64,
+    pub max_commit_us: u64,
+    pub hash_compute_us: u64,
+    pub hash_update_us: u64,
+    pub hash_commit_us: u64,
+    pub hash_commits: u64,
     pub status_polls: u64,
     pub peak_hash_batch: usize,
     pub hash_attempts: u64,
@@ -45,6 +52,12 @@ pub(super) struct Root {
     pub files_s: u64,
 }
 impl Metrics {
+    pub fn commit(&mut self, start: Instant) {
+        let us = start.elapsed().as_micros() as u64;
+        self.commit_us += us;
+        self.max_commit_us = self.max_commit_us.max(us);
+        self.discovery_commits += 1;
+    }
     pub fn skip(&mut self, reason: &'static str) {
         *self.skipped.entry(reason).or_default() += 1;
     }
