@@ -4,7 +4,7 @@ Start with [progress](PROGRESS.md), [feature evidence](FEATURE_MATRIX.md) and th
 
 ## Compare and merge
 
-Build 8 is published on both platforms. The new comparison interface is in 0.4.2+9 on all branches. Keep release tags immutable. Stage native jobs together using [the release guide](docs/releasing.md). The comparison controls use the existing native token and paged preview. Filters never restrict a confirmed plan.
+Build 8 is published on both platforms. The new comparison interface is in 0.4.2+9 on all branches. [Joint verification](https://github.com/Shashvat2005/Echo/actions/runs/51940631462) passed for main `d0c345f`, macos `6df55e7` and windows `7bfccd0`. The verified candidate installers and checksums are in `build/dist/0.4.2+9/` locally. Build 9 has no public release tag. The next useful check is a hands-on comparison of two disposable folders on different drives. Keep release tags immutable. Stage native jobs together using [the release guide](docs/releasing.md). The comparison controls use the existing native token and paged preview. Filters never restrict a confirmed plan.
 
 ## Windows scan investigation
 
