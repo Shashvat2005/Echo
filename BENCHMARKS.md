@@ -186,6 +186,8 @@ On an M2 Pro the original packaged engine and the final release library scanned 
 | 100,000 | Exact | 10.31 / 4.49 s | 11.42 / 5.37 s |
 | 100,000 | Advanced | 10.83 / 5.18 s | 12.47 / 5.41 s |
 
-The 100,000-file medians were slower on macOS. Exact cold trials ranged from 9.78 to 22.76 s for Build 7 and 9.77 to 15.75 s for Build 8. Recheck under isolated load before distributing a macOS update. Scope, group counts, duplicate counts and skips matched throughout.
+The 100,000-file medians were slower on macOS. Exact cold trials ranged from 9.78 to 22.76 s for Build 7 and 9.77 to 15.75 s for Build 8. Scope, group counts, duplicate counts and skips matched throughout.
+
+The release recheck used the actual universal Build 8 DMG and the packaged Build 7 engine in 7–8–8–7 order. Cold exact times were 12.12 and 9.64 s for Build 7, 9.92 and 10.00 s for Build 8. Cold advanced times were 10.00 and 9.99 s for Build 7, 10.56 and 10.55 s for Build 8. All 16 cold and warm scans reported 100,000 files, 20,198 duplicates and zero skips. These short trials do not establish a macOS speedup.
 
 The reported 10 files/s remains unexplained. Copy live and completed scan diagnostics on the affected laptop using the same local folder. Root entries are anonymous, in normalized traversal order. Open latency is included in metadata time. Slow metadata and enumeration calls use a 50 ms threshold. Review the active stage, storage latency, access failures and commit timing before attributing a cause.
