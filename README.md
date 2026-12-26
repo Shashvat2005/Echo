@@ -5,7 +5,7 @@
 Find duplicate files, compare folders across drives and archive development projects. Echo works locally and shows which files will stay before you approve a change.
 
 [![Desktop CI](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Shashvat2005/Echo/actions/workflows/ci.yml)
-![Build](https://img.shields.io/badge/0.4.1%2B8-development-12675B)
+![Build](https://img.shields.io/badge/0.4.2%2B9-development-12675B)
 ![macOS](https://img.shields.io/badge/macOS-13%2B%20universal-25464C)
 ![Windows](https://img.shields.io/badge/Windows-x64%20target-25464C)
 
@@ -13,10 +13,10 @@ Find duplicate files, compare folders across drives and archive development proj
 
 | Platform | Installer | SHA-256 |
 | --- | --- | --- |
-| macOS universal | [Echo 0.4.1+8 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
-| Windows x64 | [Echo 0.4.1+8 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
+| macOS universal | [Echo 0.4.2+9 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/Echo-0.4.2%2B9-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.2+9 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/Echo-0.4.2%2B9-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/SHA256SUMS.txt) |
 
-[Build 8 release notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) · [Build 7 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7)
+[Build 9 release notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.2-build.9) · [Build 8 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8)
 
 > **Development preview.** Evaluate with generated folders or disposable copies. Keep independent backups. Avoid using this build for personal file cleanup.
 

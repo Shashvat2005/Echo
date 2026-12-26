@@ -10,10 +10,10 @@ Echo finds duplicate files, compares folders, and archives development projects 
 
 | Platform | Installer | SHA-256 |
 | --- | --- | --- |
-| macOS universal | [Echo 0.4.1+8 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
-| Windows x64 | [Echo 0.4.1+8 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/Echo-0.4.1%2B8-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.1-build.8/SHA256SUMS.txt) |
+| macOS universal | [Echo 0.4.2+9 DMG](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/Echo-0.4.2%2B9-macOS-Universal.dmg) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/SHA256SUMS.txt) |
+| Windows x64 | [Echo 0.4.2+9 Setup](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/Echo-0.4.2%2B9-Windows-x64-Setup.exe) | [Checksum file](https://github.com/Shashvat2005/Echo/releases/download/v0.4.2-build.9/SHA256SUMS.txt) |
 
-[Build 8 release notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) · [Build 7 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7)
+[Build 9 release notes](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.2-build.9) · [Build 8 for macOS and Windows](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8)
 
 ## Installation
 
