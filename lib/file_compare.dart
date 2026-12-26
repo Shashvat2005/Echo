@@ -1,6 +1,8 @@
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 
+import 'compare_pair.dart';
+
 class FileCompare extends StatefulWidget {
   const FileCompare({
     super.key,
@@ -19,25 +21,6 @@ class _FileCompareState extends State<FileCompare> {
   String? left, right;
   Map<String, dynamic>? result;
   bool busy = false;
-  Future<void> choose(bool first) async {
-    try {
-      final path = widget.chooseFile != null
-          ? await widget.chooseFile!()
-          : (await openFile())?.path;
-      if (!mounted || path == null) return;
-      setState(() {
-        if (first) {
-          left = path;
-        } else {
-          right = path;
-        }
-        result = null;
-      });
-    } catch (e) {
-      widget.notify(e.toString());
-    }
-  }
-
   Future<void> compare() async {
     setState(() {
       busy = true;
@@ -60,32 +43,6 @@ class _FileCompareState extends State<FileCompare> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    Widget file(String label, String? path, bool first) => Expanded(
-      child: OutlinedButton.icon(
-        onPressed: busy ? null : () => choose(first),
-        style: OutlinedButton.styleFrom(
-          alignment: Alignment.centerLeft,
-          backgroundColor: theme.colorScheme.surfaceContainerLow,
-        ),
-        icon: const Icon(Icons.insert_drive_file_outlined, size: 22),
-        label: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(label),
-              const SizedBox(height: 3),
-              Text(
-                path ?? 'Choose file',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
     final same = result?['sameObject'] == true;
     final identical = result?['identical'] == true;
     return SingleChildScrollView(
@@ -102,23 +59,20 @@ class _FileCompareState extends State<FileCompare> {
             ),
           ),
           const SizedBox(height: 20),
-          Row(
-            children: [
-              file('First file', left, true),
-              IconButton(
-                tooltip: 'Swap files',
-                onPressed: busy
-                    ? null
-                    : () => setState(() {
-                        final old = left;
-                        left = right;
-                        right = old;
-                        result = null;
-                      }),
-                icon: const Icon(Icons.swap_horiz),
-              ),
-              file('Second file', right, false),
-            ],
+          ComparePair(
+            files: true,
+            left: left,
+            right: right,
+            leftDetail: result == null ? null : '${result!['aSize']} bytes',
+            rightDetail: result == null ? null : '${result!['bSize']} bytes',
+            pick: widget.chooseFile ?? () async => (await openFile())?.path,
+            busy: busy,
+            notify: widget.notify,
+            changed: (a, b) => setState(() {
+              left = a;
+              right = b;
+              result = null;
+            }),
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -145,10 +99,7 @@ class _FileCompareState extends State<FileCompare> {
                   : 'The file contents differ.',
             ),
             const SizedBox(height: 12),
-            Text(
-              'First: ${result!['aSize']} bytes · Second: ${result!['bSize']} bytes',
-            ),
-            Text('Compared: ${result!['compared']} bytes'),
+            Text('${result!['compared']} bytes compared'),
           ],
         ],
       ),
