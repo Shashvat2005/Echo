@@ -1,5 +1,7 @@
 # Platform branches and releases
 
+Use one `pubspec.yaml` version and build number for both platforms. Stage the two native jobs together and publish their checksums in the same pre-release. If either package needs a code change after publication, increment the shared build number and rebuild both.
+
 Develop on main. The macos and windows branches share its sources, tests, packaging configuration and workflows. Only the root README and export exclusions are generated per branch. Edit the [macOS](platform/macos.md) or [Windows](platform/windows.md) template on main before synchronizing. Never merge a platform README back into main.
 
 Builds run on native GitHub-hosted desktops. Workflow artifacts expire after 14 days. A successful job must include the packaged engine checks. The Windows installer must also pass installed file comparisons, launch and uninstall checks. Keep signing keys outside the repository. Never replace an existing published binary or move a release tag.

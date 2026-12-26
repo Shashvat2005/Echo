@@ -25,3 +25,7 @@ On the [Intel runner](https://github.com/Shashvat2005/Echo/actions/runs/51346438
 ## 0.4.1 build 8 · Windows scan diagnostics
 
 [Native Windows](https://github.com/Shashvat2005/Echo/actions/runs/51585866386) passed 27 Rust tests, 30 Flutter tests and installed application checks. Local macOS passed 26 Rust and 30 Flutter tests. The live bin fixture remained disabled. Windows discovery uses metadata-only handles with fresh stamp checks. Scan transactions now batch up to 16,384 rows independently of the 256-file hashing window. WAL and full synchronous writes remain enabled. Compare [10,000 files](https://github.com/Shashvat2005/Echo/actions/runs/51585866397) and [100,000 files](https://github.com/Shashvat2005/Echo/actions/runs/51585866042) with [benchmark notes](BENCHMARKS.md). The extreme real-world slowdown remains unconfirmed.
+
+## 0.4.1 build 8 · macOS and Windows
+
+The [same Build 8 release](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) now includes the original universal macOS package from `2c65d57` and the unchanged Windows installer from `5023ea9`. [Joint validation](https://github.com/Shashvat2005/Echo/actions/runs/51936085686) checked both sources and launched Echo on a hosted Mac. Both engine slices passed local generated-fixture tests. Both public downloads matched SHA256SUMS.txt. The DMG is ad hoc signed and unnotarized.

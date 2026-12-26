@@ -4,7 +4,7 @@ Start with [progress](PROGRESS.md), [feature evidence](FEATURE_MATRIX.md) and th
 
 ## Windows scan investigation
 
-[Build 8](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) targets main `ac1f3f0`. The [Windows installer](https://github.com/Shashvat2005/Echo/actions/runs/51585866386) is from `5023ea9`. [Build 7](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7) remains available. Review [measurements](BENCHMARKS.md) before changing the scanner. The 10 files/s report needs a live aggregate report from the affected laptop. Check whether enumeration, attribute opens, SQLite or hashing dominates. Keep the index and security settings intact for the first comparison. The 100,000-file native Windows cold exact run improved from 158.81 to 26.55 seconds. Recheck the slower large macOS medians before publishing a macOS update.
+[Build 8](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) targets main `ac1f3f0`. The [Windows installer](https://github.com/Shashvat2005/Echo/actions/runs/51585866386) is from `5023ea9`. [Build 7](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.0-build.7) remains available. Review [measurements](BENCHMARKS.md) before changing the scanner. The 10 files/s report needs a live aggregate report from the affected laptop. Check whether enumeration, attribute opens, SQLite or hashing dominates. Keep the index and security settings intact for the first comparison. The 100,000-file native Windows cold exact run improved from 158.81 to 26.55 seconds. The universal DMG from `2c65d57` now shares the same release and checksum file. See the [joint verification run](https://github.com/Shashvat2005/Echo/actions/runs/51936085686).
 
 ## Next acceptance milestones
 
