@@ -81,20 +81,17 @@ def stage(platform, run_id, version, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--macos', required=True)
-    parser.add_argument('--windows')
+    parser.add_argument('--windows', required=True)
     parser.add_argument('--output', required=True, type=Path)
     options = parser.parse_args()
     version = re.search(r'^version: (\d+\.\d+\.\d+\+\d+)$', Path('pubspec.yaml').read_text(), re.M)[1]
     out = options.output
     out.mkdir(parents=True, exist_ok=False)
     results = [stage('macos', options.macos, version, out)]
-    if options.windows:
-        results.append(stage('windows', options.windows, version, out))
+    results.append(stage('windows', options.windows, version, out))
     (out / 'SHA256SUMS.txt').write_text(''.join(row + '\n' for row, _ in results))
     notes = (Path('docs/notes') / (version + '.md')).read_text().rstrip()
     notes += '\n\n## Verified builds\n\n' + '\n'.join(line for _, line in results)
-    if not options.windows:
-        notes += '\n\nWindows remains pending. Only the macOS installer is included.'
     (out / 'NOTES.md').write_text(notes + '\n')
     print('Verified', len(results), 'packages from', version)
 

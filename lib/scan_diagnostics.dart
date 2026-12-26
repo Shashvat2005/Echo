@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+const echoVersion = '0.4.2+9';
+
 // This receives only the aggregate Rust report. Scan status also contains the
 // current path and must never be passed to the clipboard.
 class CopyDiagnostics extends StatelessWidget {
@@ -13,7 +15,7 @@ class CopyDiagnostics extends StatelessWidget {
   Widget build(BuildContext context) {
     Future<void> copy() async {
       final text = const JsonEncoder.withIndent('  ').convert({
-        'version': '0.4.1+8',
+        'version': echoVersion,
         'native_library_loaded': true,
         ...report,
       });

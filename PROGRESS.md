@@ -29,3 +29,7 @@ On the [Intel runner](https://github.com/Shashvat2005/Echo/actions/runs/51346438
 ## 0.4.1 build 8 · macOS and Windows
 
 The [same Build 8 release](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) now includes the original universal macOS package from `2c65d57` and the unchanged Windows installer from `5023ea9`. [Joint validation](https://github.com/Shashvat2005/Echo/actions/runs/51936085686) checked both sources and launched Echo on a hosted Mac. Both engine slices passed local generated-fixture tests. Both public downloads matched SHA256SUMS.txt. The DMG is ad hoc signed and unnotarized.
+
+## 0.4.2 build 9 · Compare and merge
+
+Folder and file comparison share two drop targets. The folder results pair filenames by content with visible filter counts. Copy previews show the direction, conflict policy and total planned copies across all pages. Policy changes regenerate the plan. Errors and swaps clear stale confirmations. Native comparison, identity checks and copy protections are unchanged. All 33 local Flutter tests passed, including generated native paging and stale token checks. Analysis passed and the four layout captures exercised setup, results and preview. Release staging now requires both matching platform packages.

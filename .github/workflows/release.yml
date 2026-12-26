@@ -7,8 +7,8 @@ on:
         required: true
         type: string
       windows_run:
-        description: Successful windows branch run ID, omit to mark Windows pending
-        required: false
+        description: Successful Windows branch workflow run ID
+        required: true
         type: string
       create_draft:
         description: Create a GitHub draft after validation
@@ -85,7 +85,8 @@ jobs:
             echo "::error::Tag or release $tag already exists"
             exit 1
           fi
-          shopt -s nullglob
+          test "$(find . -maxdepth 1 -name 'Echo-*.dmg' | wc -l)" -eq 1
+          test "$(find . -maxdepth 1 -name 'Echo-*.exe' | wc -l)" -eq 1
           gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease \
             --title "Echo ${VERSION%+*} — Build ${VERSION#*+}" --notes-file NOTES.md \
             Echo-*.dmg Echo-*.exe SHA256SUMS.txt

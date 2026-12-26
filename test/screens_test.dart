@@ -90,6 +90,12 @@ class Library extends Fixture {
       return {
         'token': 2,
         'rows': [
+          for (final name in ['Itinerary.pdf', 'Sunset.jpg', 'Notes.txt'])
+            {
+              'action': 'Skip identical',
+              'path': '/Example/Travel/$name',
+              'other': '/Example/Archive/$name',
+            },
           {
             'action': 'Copy',
             'path': '/Example/Travel/Headland.jpg',
@@ -295,7 +301,9 @@ void main() {
       await snap('folders-setup');
       await t.tap(find.widgetWithText(FilledButton, 'Compare'));
       await snap('comparison');
-      await tap('Preview merge');
+      await t.tap(find.text('Preview merge'));
+      await t.pumpAndSettle();
+      expect(find.text('Merge preview'), findsOneWidget);
       await snap('merge');
       await tap('Files');
       await snap('file-comparison');
