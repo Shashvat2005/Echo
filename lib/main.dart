@@ -813,7 +813,7 @@ class _WorkspaceState extends ConsumerState<Workspace> {
         children: [
           const TabBar(
             tabs: [
-              Tab(text: 'Folders'),
+              Tab(text: 'Folders & merge'),
               Tab(text: 'Files'),
             ],
           ),
