@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.2 build 9](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.2-build.9) · Development preview
+
+- Compare dropped files or folders side by side. Filter matches and unique files by selecting a count.
+- Review merge direction, planned filenames and conflict choices before confirming the full set of copies.
+- Require matching macOS and Windows packages for release staging.
+
+## [0.4.1 build 8](https://github.com/Shashvat2005/Echo/releases/tag/v0.4.1-build.8) · Development preview
+
+- Reduce Windows indexing overhead and add aggregate scan diagnostics on both platforms.
+
 ## 0.4.0 build 7 · Development preview
 
 - Discover development projects and nested components. Review storage, exclusions and manual recovery steps in Project Vault.
